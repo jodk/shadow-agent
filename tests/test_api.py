@@ -1,5 +1,8 @@
 import json
+from collections.abc import Iterator
+from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from react_agent.agent import ReActAgent
@@ -28,9 +31,12 @@ def demo_tool(value: str) -> str:
     return value
 
 
-def make_client():
+@pytest.fixture
+def client(tmp_path: Path) -> Iterator[TestClient]:
     agent = ReActAgent(EchoModel(), ToolRegistry([demo_tool]))
-    return TestClient(create_app(agent=agent))
+    app = create_app(agent=agent, config_path=tmp_path / "config.yaml")
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 def parse_sse(text):
@@ -54,9 +60,7 @@ def parse_sse(text):
     return events
 
 
-def test_stream_chat_keeps_session_history():
-    client = make_client()
-
+def test_stream_chat_keeps_session_history(client: TestClient) -> None:
     first = client.post(
         "/api/chat/stream",
         json={"session_id": "demo", "message": "hello"},
@@ -88,8 +92,7 @@ def test_stream_chat_keeps_session_history():
     assert client.get("/api/sessions/demo/usage").json()["total_tokens"] == 30
 
 
-def test_lists_tools_and_clears_session():
-    client = make_client()
+def test_lists_tools_and_clears_session(client: TestClient) -> None:
     client.post("/api/chat/stream", json={"session_id": "demo", "message": "hello"})
 
     tools = client.get("/api/tools").json()
@@ -102,8 +105,7 @@ def test_lists_tools_and_clears_session():
     assert cleared_session["usage"]["total_tokens"] == 0
 
 
-def test_lists_sessions():
-    client = make_client()
+def test_lists_sessions(client: TestClient) -> None:
     client.post(
         "/api/chat/stream",
         json={"session_id": "session-a", "message": "first"},
@@ -120,8 +122,7 @@ def test_lists_sessions():
     assert {"session-a", "session-b"}.issubset(session_ids)
 
 
-def test_delete_session_removes_messages_usage_and_list_item():
-    client = make_client()
+def test_delete_session_removes_messages_usage_and_list_item(client: TestClient) -> None:
     client.post(
         "/api/chat/stream",
         json={"session_id": "to-delete", "message": "temporary"},

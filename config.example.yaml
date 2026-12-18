@@ -1,9 +1,35 @@
+# 兼容旧版单模型。管理台首次保存时转为 models，预设 id 为 default。
 model:
   base_url: "https://api.openai.com/v1"
+  # 仅供离线启动和健康检查。聊天前改为 api_key: "${OPENAI_API_KEY}" 并设置环境变量。
   api_key: "replace-with-your-api-key"
   model: "gpt-4.1-mini"
   temperature: 0.2
   timeout_seconds: 60
+
+# 多模型示例。用下面的 models 替换上面的 model，若两者并存则以 models 为准。
+# active 按唯一 id 选择预设。请在启动服务的终端注入实际密钥。
+# models:
+#   active: fast
+#   presets:
+#     - id: fast
+#       name: 快速
+#       base_url: "https://model.example/v1"
+#       model: "fast-model"
+#       api_key: "${FAST_MODEL_KEY}"
+#       temperature: 0.2
+#       timeout_seconds: 60
+#     - id: detailed
+#       name: 详细
+#       base_url: "https://model.example/v1"
+#       model: "detailed-model"
+#       api_key: "${DETAILED_MODEL_KEY}"
+
+admin:
+  # 管理员可导入插件并启动本地进程，只允许可信用户在本机使用。
+  enabled: true
+  # 相对配置文件所在目录。start 首次生成，scripts/agent.sh admin-token show 查看。
+  token_file: "./data/admin-token"
 
 # 日志不会记录 API Key、完整提示词、用户消息或工具返回正文。
 logging:
@@ -16,8 +42,8 @@ logging:
 
 agent:
   system_prompt: |
-    You are a helpful assistant. Use tools when they provide a more reliable
-    answer than guessing. Explain the final result clearly.
+    你是一名乐于助人的助手。工具能提供更可靠的答案时，请调用工具核实。
+    请清晰说明最终结果。
   max_steps: 10
   # SQLite 保存全部原始消息；相对路径相对于 config.yaml 所在目录。
   memory_db: "./data/memory.db"
@@ -28,7 +54,7 @@ agent:
   # 通过 embedding 语义检索召回的旧消息数量；未配置向量模型时为 0 命中。
   vector_memory_limit: 5
   # 是否启用 Chroma 中文向量检索。模型不存在时会在后台自动联网下载。
-  vector_enabled: true
+  vector_enabled: false
   embedding_model: "shibing624/text2vec-base-chinese"
   # 默认使用 CPU，避免 macOS MPS 在后台线程中触发底层 segmentation fault。
   embedding_device: "cpu"
@@ -39,7 +65,7 @@ agent:
   # RRF 平滑参数。常用默认值为 60，越大越不强调名次差异。
   rrf_k: 60
   # 是否从所有会话检索长期记忆，而不是只检索当前会话。
-  cross_session_memory: true
+  cross_session_memory: false
   # 无论当前问题是什么都常驻暴露的高频核心工具。
   always_tools: []
   capability_keyword_limit: 10
@@ -52,16 +78,89 @@ agent:
 
 tools:
   rest:
-    files:
-      - "./examples/rest_tools.yaml"
+    # 可改为 ["./examples/rest_tools.yaml"]（相对于配置所在目录）。
+    files: []
   mcp_servers: []
-  # Example:
+  # 以下示例默认停用，核实程序来源、参数、地址与凭据后再逐项启用。
   # mcp_servers:
   #   - name: filesystem
+  #     enabled: false
   #     transport: stdio
   #     command: npx
   #     args: ["-y", "@modelcontextprotocol/server-filesystem", "./workspace"]
+  #     env:
+  #       LOG_LEVEL: "info"
+  #   - name: hpc
+  #     enabled: false
+  #     transport: streamable_http
+  #     url: "https://mcp.example.com/hpc"
+  #     headers:
+  #       Authorization: "Bearer ${HPC_MCP_TOKEN}"
+  #     on_behalf_of: "user-42"
+  #     scope: ["job:submit", "job:read"]
+  #     auth_mode: "carryover"
+  #     namespace_tools: true
+  #     expose_legacy_names: true
+  #     reconnect: true
+  #     reconnect_attempts: 3
+  #     reconnect_base_delay_seconds: 0.5
+  #     call_timeout_seconds: 60
+  #     lazy_tools: true  # 延迟公开工具定义，启用后仍会在装配时连接。
 
 skills:
-  directories:
-    - "./examples/skills"
+  # 可改为 ["./examples/skills"]，只加载可信的 Skill 和 Python 代码。
+  directories: []
+  # 将 inline: [] 替换为下例。正文只作纯文本，输入 /brief 时按预算注入。
+  inline: []
+  # inline:
+  #   - name: brief
+  #     description: 摘要
+  #     keywords: ["摘要"]
+  #     enabled: true
+  #     user_invocable: true
+  #     disable_model_invocation: true
+  #     body: |
+  #       提炼三条重点，保留原文中的数字和日期。
+
+# DeepSeek Harness 风格扩展层：插件可以追加 Prompt、工具中间件、Hook、
+# MCP Server 和 Skill 目录。plugin_modules 支持 Python 模块名或 .py 文件路径。
+harness:
+  plugin_modules: []
+  # 在导入前排除模块。全部停用时填入 plugin_modules 的所有条目。
+  disabled_modules: []
+  # 为空时启用已加载插件；填写后只启用这些插件名称。
+  enabled_plugins: []
+  # 系统提示词在前，分段按 order 升序，同序按 name 的 Unicode 码点升序。
+  prompt_sections:
+    - name: "团队约束"
+      order: 10
+      content: "回答必须给出可执行步骤，并在代码中保留清晰中文注释。"
+
+# Agent Harness 运行时：负责 Agent 身份、缓存、刷新和长任务恢复。
+runtime:
+  enabled: true
+  name: "react-agent"
+  description: "支持 Skill、MCP、工具中间件和异步长任务的 LangGraph Agent"
+  refresh_on_change: true
+  auto_start_long_tasks: true
+  cache_enabled: true
+  cache_max_size: 8
+
+# MCP 异步长任务固化调度：LLM 提交工具后，由确定性调度器持续监听，
+# 终态由 WAKEUP 写回原会话。调度器自身不调用任何模型。
+long_tasks:
+  enabled: true
+  db_path: "./data/long_tasks.db"
+  scan_interval_seconds: 1.0
+  lease_seconds: 90.0
+  call_timeout_seconds: 60.0
+  # 可固化性评分阈值：>= 阈值全剥离，0.5~阈值部分剥离，< 0.5 不纳管。
+  fixability_threshold: 0.8
+  # Agent 侧捕获的 connCtx 有效期（秒）。过期后需要重新授权。
+  conn_ctx_ttl_seconds: 86400
+  wakeup:
+    # 显式启用后由会话投递适配器调用无工具模型解读终态，可能产生费用。
+    invoke_model: false
+    first_delay_seconds: 5.0
+    max_retries: 10
+    ack_timeout_seconds: 60.0

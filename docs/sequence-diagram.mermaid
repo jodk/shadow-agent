@@ -1,0 +1,156 @@
+sequenceDiagram
+    autonumber
+    actor User as 用户/调用方
+    participant API as FastAPI/CLI
+    participant Factory as factory.build_agent()
+    participant Plugins as PluginRegistry
+    participant Skills as SkillLoader/CapabilityRouter
+    participant MCP as MCPToolProvider
+    participant Registry as ToolRegistry
+    participant Harness as PromptComposer/HookManager/ToolPipeline
+    participant Agent as ReActAgent
+    participant Graph as LangGraph ReAct图
+    participant Observer as LongTaskToolObserver
+    participant Nominator as long_tasks.nominator 模块
+    participant Store as AsyncTaskStore
+    participant Scheduler as AsyncMCPTaskManager
+    participant Client as long_tasks.mcp_client
+    participant Proof as long_tasks.proof 模块
+    participant Wakeup as WakeupAdapter
+    participant Memory as SQLiteMemory
+
+    Note over API,Memory: 一、应用启动、装配与恢复
+    API->>Factory: load_config() + build_agent(config, base_dir)
+    Factory->>Plugins: register(configured plugins)
+    Plugins->>Harness: install PromptSection / Middleware / Hook
+    Factory->>Skills: SkillLoader.load()
+    Skills-->>Factory: LoadedSkills 元数据 + Skill 工具
+    Factory->>Registry: register(Python/REST/Skill Tool)
+    Factory->>MCP: MCPToolProvider.connect()
+    MCP-->>Factory: Tool 列表（含 server_name/connection_registration）
+    Factory->>Registry: register(MCP Tool)
+    Factory->>Store: SQLiteTaskStore(db_path)
+    Factory->>Scheduler: AsyncMCPTaskManager(store, wakeup_adapter)
+    Factory->>Registry: add_post_call_observer(LongTaskToolObserver)
+    Factory->>Agent: 注入 PromptComposer、HookManager、ToolRegistry
+    Agent->>Graph: build_react_graph(nodes)
+    API->>Scheduler: restore()
+    Scheduler->>Store: list 未终态 WATCH/WAKEUP
+    Store-->>Scheduler: pending tasks
+    Scheduler-->>API: 恢复数量
+
+    Note over User,Agent: 二、普通请求、能力路由与提示词装配
+    User->>API: POST /api/chat/stream(session_id, message)
+    API->>Skills: CapabilityRouter.resolve(message)
+    Skills-->>API: 命中 Skill、工具名和按需正文
+    API->>Agent: stream(messages, additional_instructions, allowed_tool_names)
+    Agent->>Graph: ainvoke(initial_state, EventBridge)
+    Graph->>Registry: definitions(allowed_tool_names)
+    Registry-->>Graph: 本轮工具 Schema
+    Graph->>Harness: PromptComposer.acompose(system_prompt, Skill/MCP/工具变量)
+    Harness-->>Graph: system_prompt + Prompt snapshot
+    Graph->>Harness: HookManager.waterfall("agent/pre-step", payload)
+    Harness-->>Graph: 标准化请求 payload
+    Graph->>Agent: model_started / assistant_delta / model_usage
+    Agent-->>API: SSE AgentEvent
+
+    Note over Graph,Store: 三、工具流水线与长任务登记
+    Graph->>Registry: execute(tool_name, arguments, allowed_names)
+    Registry->>Harness: HookManager.waterfall("tools/pre-execute", payload)
+    Harness->>Harness: ToolPipeline.execute(tool, arguments)
+    Harness->>MCP: MCP Tool handler（若工具来源为 MCP）
+    MCP-->>Harness: ToolResult(value: structuredContent/_meta)
+    Harness-->>Registry: ToolResult
+    Registry->>Observer: post_call_observer(tool, arguments, result)
+    Observer->>Nominator: extract_declaration(result)
+    alt 没有完整长任务声明
+        Nominator-->>Observer: none / validation errors
+        Observer-->>Registry: 原始结果或安全结果
+    else 声明完整且满足纳管策略
+        Nominator-->>Observer: contract + dedupKey
+        Observer->>Store: find_by_dedup_key(user, conversation, dedupKey)
+        alt 已存在任务
+            Store-->>Observer: existing task
+        else 新任务
+            Observer->>Scheduler: register(user, conversation, contract)
+            Scheduler->>Store: upsert WATCH（事务内去重）
+            Store-->>Scheduler: persisted task
+            Scheduler-->>Observer: task summary
+        end
+        Observer-->>Registry: 脱敏 SCHEDULED 摘要
+    end
+    Registry->>Harness: HookManager.waterfall("tools/post-execute", payload)
+    Registry-->>Graph: ToolResult
+    Graph->>Agent: tool_started / tool_finished / assistant_completed
+    Agent-->>API: SSE AgentEvent
+
+    Note over Scheduler,Wakeup: 四、确定性 WATCH、终态证明与 WAKEUP
+    loop scan interval
+        Scheduler->>Store: list due WATCH/WAKEUP
+        Store-->>Scheduler: due tasks
+        Scheduler->>Store: claim(task, owner, lease_seconds)
+        alt 未获得租约
+            Store-->>Scheduler: none
+        else 获得 WATCH 租约
+            Scheduler->>Client: call_mcp_tool(watch_tool, conn_ctx, watch_args)
+            Client-->>Scheduler: watch response
+            Scheduler->>Scheduler: state_equiv.normalize_state(response)
+            alt 非终态
+                Scheduler->>Store: update state / nextCheckAt / retryCount
+            else 可重试错误
+                Scheduler->>Store: update retry/backoff/nextCheckAt
+            else 超时或不可重试错误
+                Scheduler->>Proof: build_terminal_proof(internal evidence)
+                Proof-->>Scheduler: proof chain
+                Scheduler->>Store: lock terminal + derive unique WAKEUP
+            else 外部终态
+                Scheduler->>Proof: extract_evidence + validate_terminal_evidence
+                alt 证据不足或冲突
+                    Proof-->>Scheduler: validation failed
+                    Scheduler->>Store: record rejection + nextCheckAt
+                else 证据合法
+                    Proof-->>Scheduler: terminal proof chain
+                    Scheduler->>Store: lock terminal + derive unique WAKEUP
+                end
+            end
+        end
+    end
+
+    Scheduler->>Store: claim(WAKEUP, owner, lease_seconds)
+    Store-->>Scheduler: wakeup task
+    Scheduler->>Wakeup: deliver(user, conversation, task, payload)
+    Wakeup->>Memory: append_wakeup_message_once(wakeupKey, payload)
+    alt 已存在 wakeupKey
+        Memory-->>Wakeup: duplicate suppressed / ACK
+    else 首次投递
+        Memory-->>Wakeup: inserted / ACK
+    end
+    Scheduler->>Store: complete_wakeup()
+
+    Note over User,Store: 五、任务查询、取消与结果
+    User->>API: GET /api/tasks 或 GET /api/tasks/{id}
+    API->>Scheduler: list_tasks()/get_task()
+    Scheduler->>Store: list()/get()
+    Store-->>Scheduler: task record
+    Scheduler-->>API: task JSON
+    API-->>User: task status
+
+    User->>API: POST /api/tasks/{id}/cancel
+    API->>Scheduler: cancel_task(task_id, reason)
+    Scheduler->>Store: get task + optional cancel tool
+    Scheduler->>Proof: build cancellation evidence
+    Scheduler->>Store: atomic terminal lock + derive WAKEUP
+    Store-->>Scheduler: cancelled task
+    Scheduler-->>API: cancellation result
+
+    User->>API: GET /api/tasks/{id}/result
+    API->>Scheduler: get_task()
+    Scheduler->>Store: get()
+    alt 未到终态
+        Store-->>Scheduler: non-terminal task
+        Scheduler-->>API: 409 terminal=false
+    else 已到终态
+        Store-->>Scheduler: result + evidence + proofChain + wakeup state
+        Scheduler-->>API: terminal result
+    end
+    API-->>User: JSON result

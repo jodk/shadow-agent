@@ -1,6 +1,9 @@
 const form = document.querySelector("#chat-form");
 const input = document.querySelector("#message-input");
 const messages = document.querySelector("#messages");
+// 保留欢迎区节点，切换、清空和新建会话时复用同一套内容与交互。
+const welcome = document.querySelector(".welcome-state");
+const sessionToggle = document.querySelector("#session-toggle");
 const sendButton = document.querySelector("#send-button");
 const stopButton = document.querySelector("#stop-button");
 const clearButton = document.querySelector("#clear-button");
@@ -42,7 +45,7 @@ function updateUsage(usage, target) {
 }
 
 function clearEmptyState() {
-  messages.querySelector(".empty-state, .welcome-state")?.remove();
+  welcome.remove();
 }
 
 function normalizeAssistantMarkdown(source) {
@@ -156,63 +159,6 @@ function appendAssistantDelta(content) {
   messages.scrollTop = messages.scrollHeight;
 }
 
-function createSseParser(onEvent) {
-  // 使用逐行状态机解析 SSE。网络 chunk 可以在任意字节位置截断，甚至把 \r\n
-  // 拆到两个 chunk 中；逐行处理比按“双换行正则”切块更稳定，尤其适用于 Safari。
-  let textBuffer = "";
-  let eventType = "message";
-  let dataLines = [];
-
-  async function dispatchEvent() {
-    if (!dataLines.length) {
-      eventType = "message";
-      return;
-    }
-    const rawData = dataLines.join("\n");
-    const currentType = eventType;
-    eventType = "message";
-    dataLines = [];
-    await onEvent({
-      type: currentType,
-      data: JSON.parse(rawData),
-    });
-  }
-
-  async function processLine(line) {
-    if (line === "") {
-      await dispatchEvent();
-      return;
-    }
-    if (line.startsWith(":")) return;
-    const separator = line.indexOf(":");
-    const field = separator === -1 ? line : line.slice(0, separator);
-    let value = separator === -1 ? "" : line.slice(separator + 1);
-    if (value.startsWith(" ")) value = value.slice(1);
-    if (field === "event") eventType = value;
-    if (field === "data") dataLines.push(value);
-  }
-
-  return {
-    async push(text) {
-      textBuffer += text;
-      // SSE 允许 CRLF、单独 CR 或单独 LF。只处理已经拥有行结束符的内容，
-      // 将最后一段保留到下一个网络 chunk，避免解析半行 JSON。
-      const lines = textBuffer.split(/\r\n|\r|\n/);
-      textBuffer = lines.pop() || "";
-      for (const line of lines) {
-        await processLine(line);
-      }
-    },
-    async finish() {
-      if (textBuffer) {
-        await processLine(textBuffer);
-        textBuffer = "";
-      }
-      await dispatchEvent();
-    },
-  };
-}
-
 function appendTool(data, finished = false) {
   clearEmptyState();
   const row = document.createElement("div");
@@ -231,15 +177,8 @@ function appendTool(data, finished = false) {
 }
 
 function resetMessages() {
-  messages.replaceChildren();
-  const empty = document.createElement("div");
-  empty.className = "welcome-state";
-  empty.innerHTML = [
-    '<div class="welcome-icon" aria-hidden="true">✦</div>',
-    "<h2>开始一段对话</h2>",
-    "<p>输入问题，观察模型如何组织回答并调用工具。</p>",
-  ].join("");
-  messages.appendChild(empty);
+  messages.replaceChildren(welcome);
+  messages.scrollTop = 0;
 }
 
 function resetTurnUsage() {
@@ -338,7 +277,9 @@ async function loadHistory() {
 }
 
 async function selectSession(nextSessionId) {
-  if (controller || nextSessionId === activeSessionId) return;
+  if (controller) return;
+  sessionToggle.setAttribute("aria-expanded", "false");
+  if (nextSessionId === activeSessionId) return;
   activeSessionId = nextSessionId;
   localStorage.setItem("react-agent-session", activeSessionId);
   try {
@@ -351,6 +292,7 @@ async function selectSession(nextSessionId) {
 
 async function createSession() {
   if (controller) return;
+  sessionToggle.setAttribute("aria-expanded", "false");
   activeSessionId = crypto.randomUUID();
   localStorage.setItem("react-agent-session", activeSessionId);
   conversationTitle.textContent = "新会话";
@@ -372,6 +314,7 @@ form.addEventListener("submit", async (event) => {
     conversationTitle.textContent = message.slice(0, 60);
   }
   input.value = "";
+  input.style.height = "auto";
   updateUsage(emptyUsage, "turn");
   controller = new AbortController();
   sendButton.disabled = true;
@@ -454,10 +397,18 @@ stopButton.addEventListener("click", () => controller?.abort());
 clearButton.addEventListener("click", async () => {
   controller?.abort();
   await fetch(`/api/sessions/${encodeURIComponent(activeSessionId)}`, { method: "DELETE" });
+  conversationTitle.textContent = "新会话";
   resetMessages();
   resetTurnUsage();
   updateUsage(emptyUsage, "session");
   await loadSessions();
+});
+
+// “使用 Agent”只聚焦编辑框，不新建会话，也不覆盖已输入的内容。
+document.querySelector("#use-agent").addEventListener("click", () => input.focus());
+sessionToggle.addEventListener("click", () => {
+  const expanded = sessionToggle.getAttribute("aria-expanded") === "true";
+  sessionToggle.setAttribute("aria-expanded", String(!expanded));
 });
 
 newSessionButton.addEventListener("click", createSession);
@@ -475,7 +426,7 @@ input.addEventListener("input", () => {
 });
 
 input.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     form.requestSubmit();
   }

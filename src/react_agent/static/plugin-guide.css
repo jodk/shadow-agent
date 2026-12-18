@@ -1,0 +1,71 @@
+:root {
+  color-scheme: light;
+  --green: #086952;
+  --soft: #e6f5ef;
+  --line: #dce4e1;
+  font: 14px/1.75 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #192d2d;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+* { box-sizing: border-box; }
+body, h1, h2, p, dl, dd, pre, ul, ol { margin: 0; }
+main { max-width: 800px; margin: auto; padding: clamp(16px, 4vw, 36px); counter-reset: step; }
+header, section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+h1 { font-size: clamp(21px, 4vw, 26px); line-height: 1.35; letter-spacing: -.025em; }
+dl { display: flex; flex-wrap: wrap; gap: 12px 32px; }
+dt { color: #526763; font-size: 12px; }
+code { font: 13px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; }
+:not(pre) > code { color: #135646; background: #eef5f2; border-radius: 4px; padding: 2px 5px; }
+dd code { font-weight: 600; }
+.warning { background: #fff7e9; color: #77430c; padding: 10px 14px; border-radius: 8px; }
+section { margin-top: 26px; }
+h2 { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 650; }
+h2::before {
+  counter-increment: step;
+  content: counter(step);
+  flex: none;
+  width: 26px;
+  text-align: center;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--green);
+  font: 600 14px/26px ui-monospace, monospace;
+}
+ul, ol { padding-left: 1.5em; }
+li + li, details p { margin-top: 6px; }
+li::marker, summary { color: var(--green); font-weight: 600; }
+summary { cursor: pointer; padding-block: 5px; }
+:focus-visible { outline: 3px solid #659bff; outline-offset: 2px; }
+.example { border: 1px solid var(--line); border-radius: 10px; background: #f5f7f6; }
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--green);
+}
+.toolbar strong { margin-right: auto; }
+button {
+  padding: 6px 12px;
+  min-height: 36px;
+  border: 1px solid #bdd9ce;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+button:hover { background: var(--soft); }
+pre { overflow-x: auto; padding: 14px 16px; line-height: 1.55; }
+pre code { user-select: text; }
+@media (max-width: 520px) {
+  dl { column-gap: 16px; }
+  button { min-height: 44px; }
+  .toolbar span:not(:empty) { order: 1; flex-basis: 100%; }
+  pre { padding: 12px; }
+}

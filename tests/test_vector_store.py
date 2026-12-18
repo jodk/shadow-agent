@@ -1,10 +1,12 @@
 import asyncio
 import logging
+import sys
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
-from react_agent.vector_store import ChineseEmbeddingModel
+from react_agent.memory.vector_store import ChineseEmbeddingModel
 
 
 class FakeSentenceTransformer:
@@ -29,6 +31,17 @@ class FakeSentenceTransformer:
         return [[1.0, 0.0] for _ in texts]
 
 
+def install_transformer(
+    monkeypatch: pytest.MonkeyPatch, transformer: type[FakeSentenceTransformer]
+) -> None:
+    """仅在当前用例中替换延迟导入的可选依赖和模型调用记录。"""
+    monkeypatch.setattr(transformer, "loaded_sources", [])
+    monkeypatch.setattr(transformer, "saved_paths", [])
+    module = ModuleType("sentence_transformers")
+    module.SentenceTransformer = transformer
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+
+
 @pytest.mark.asyncio
 async def test_embedding_model_loads_existing_directory_offline(
     tmp_path: Path, monkeypatch, caplog
@@ -36,18 +49,11 @@ async def test_embedding_model_loads_existing_directory_offline(
     model_path = tmp_path / "models" / "local-model"
     model_path.mkdir(parents=True)
     (model_path / "modules.json").write_text("{}", encoding="utf-8")
-    FakeSentenceTransformer.loaded_sources.clear()
 
-    import sentence_transformers
-
-    monkeypatch.setattr(
-        sentence_transformers,
-        "SentenceTransformer",
-        FakeSentenceTransformer,
-    )
+    install_transformer(monkeypatch, FakeSentenceTransformer)
     embedding_model = ChineseEmbeddingModel("remote/model", model_path)
 
-    with caplog.at_level(logging.DEBUG, logger="react_agent.vector_store"):
+    with caplog.at_level(logging.DEBUG, logger="react_agent.memory.vector_store"):
         vectors = await embedding_model.embed_documents(["测试文本"])
 
     assert vectors == [[1.0, 0.0]]
@@ -65,19 +71,11 @@ async def test_embedding_model_downloads_and_saves_when_directory_missing(
     tmp_path: Path, monkeypatch, caplog
 ):
     model_path = tmp_path / "models" / "downloaded-model"
-    FakeSentenceTransformer.loaded_sources.clear()
-    FakeSentenceTransformer.saved_paths.clear()
 
-    import sentence_transformers
-
-    monkeypatch.setattr(
-        sentence_transformers,
-        "SentenceTransformer",
-        FakeSentenceTransformer,
-    )
+    install_transformer(monkeypatch, FakeSentenceTransformer)
     embedding_model = ChineseEmbeddingModel("remote/model", model_path)
 
-    with caplog.at_level(logging.INFO, logger="react_agent.vector_store"):
+    with caplog.at_level(logging.INFO, logger="react_agent.memory.vector_store"):
         await embedding_model.embed_documents(["测试文本"])
 
     assert FakeSentenceTransformer.loaded_sources == ["remote/model"]
@@ -122,13 +120,7 @@ async def test_embedding_model_serializes_concurrent_encode_calls(
             finally:
                 type(self).active_calls -= 1
 
-    import sentence_transformers
-
-    monkeypatch.setattr(
-        sentence_transformers,
-        "SentenceTransformer",
-        ConcurrencyCheckingTransformer,
-    )
+    install_transformer(monkeypatch, ConcurrencyCheckingTransformer)
     embedding_model = ChineseEmbeddingModel("remote/model", model_path)
 
     first, second = await asyncio.gather(

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from react_agent.agent import ReActAgent
@@ -10,10 +12,10 @@ class Model:
         return ModelResponse(message=AssistantMessage(content="ok"))
 
 
-def test_home_page_contains_chat_controls():
-    client = TestClient(create_app(agent=ReActAgent(Model())))
-
-    response = client.get("/")
+def test_home_page_contains_chat_controls(tmp_path: Path) -> None:
+    app = create_app(agent=ReActAgent(Model()), config_path=tmp_path / "config.yaml")
+    with TestClient(app) as client:
+        response = client.get("/")
 
     assert response.status_code == 200
     assert 'id="message-input"' in response.text
@@ -25,7 +27,7 @@ def test_home_page_contains_chat_controls():
     assert 'id="turn-output-tokens"' in response.text
     assert 'id="turn-total-tokens"' in response.text
     assert 'id="session-total-tokens"' in response.text
-    assert "/static/app.js?v=20261014-markdown1" in response.text
+    assert 'src="/static/app.js"' in response.text
     assert "/static/vendor/marked.umd.js" in response.text
     assert "/static/vendor/purify.min.js" in response.text
     assert "/static/vendor/katex.min.js" in response.text

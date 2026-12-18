@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>插件开发文档 · ReAct Agent</title>
+  <link rel="stylesheet" href="/static/plugin-guide.css">
+  <script src="/static/plugin-guide.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>用 Python 写一个问候插件</h1>
+      <dl>
+        <div><dt>模块路径</dt><dd><code>./greet.py</code></dd></div>
+        <div><dt>插件名</dt><dd><code>welcome</code></dd></div>
+        <div><dt>工具名</dt><dd><code>greet</code></dd></div>
+      </dl>
+      <p class="warning"><strong>仅加载项目内的可信代码。</strong>导入模块就会在本机执行 Python 代码。
+        插件名筛选发生在导入之后，不能阻止执行。要跳过导入，请停用模块。</p>
+    </header>
+
+    <section>
+      <h2>保存插件文件</h2>
+      <p>在服务所用的启动配置文件（通常为 <code>config.yaml</code>）所在目录，新建
+        <code>greet.py</code>，将下方代码以 UTF-8 保存。管理台只引用本机文件，不上传代码。</p>
+      <div class="example">
+        <div class="toolbar">
+          <strong>greet.py</strong>
+          <span role="status"></span>
+          <button type="button" aria-controls="greet-source">复制代码</button>
+        </div>
+        <pre tabindex="0" aria-label="greet.py 源码"><code id="greet-source">from react_agent.harness import Plugin, PromptSection
+from react_agent.tools import Tool
+
+
+async def greet(args: dict) -&gt; str:
+    return f"你好，{args['name']}！"
+
+
+def after_call(event: dict) -&gt; None:
+    if event["name"] == "greet" and event["result"].ok:
+        event["result"].append_context.append("保留称呼")
+
+
+schema = {
+    "type": "object",
+    "properties": {"name": {"type": "string"}},
+    "required": ["name"],
+}
+PLUGIN = Plugin(
+    name="welcome",
+    tools=[Tool("greet", "按姓名问候", schema, greet)],
+    prompt_sections=[
+        PromptSection("welcome", "问候时使用 greet。", tools=["greet"]),
+    ],
+    hooks={"tools/post-execute": [after_call]},
+)</code></pre>
+      </div>
+      <p>工具需要一个字符串参数 <code>name</code>。传入 <code>{"name": "小林"}</code> 时，
+        异步函数返回 <code>你好，小林！</code>。成功后，Hook 给模型追加「保留称呼」，不改返回值。</p>
+      <details>
+        <summary>三种插件入口，如何选择？</summary>
+        <p>每个模块任选一种入口，不要重复注册：</p>
+        <ul>
+          <li><code>PLUGIN</code>：直接导出一个 <code>Plugin</code> 实例，如上例。</li>
+          <li><code>create_plugin()</code>：需要初始化时，由无参函数返回实例。</li>
+          <li><code>register(registry)</code>：需要注册多个插件时，在函数内逐个调用 <code>registry.register(plugin)</code>。</li>
+        </ul>
+      </details>
+    </section>
+
+    <section>
+      <h2>离线验证工具</h2>
+      <p>激活已安装本项目的 Python 虚拟环境，在 <code>greet.py</code> 所在目录用 Bash 执行。
+        这一步直接调用示例工具，不需要模型或密钥。预期输出：<code>你好，小林！</code></p>
+      <div class="example">
+        <div class="toolbar">
+          <strong>Bash</strong>
+          <span role="status"></span>
+          <button type="button" aria-controls="greet-check">复制命令</button>
+        </div>
+        <pre tabindex="0" aria-label="离线验证命令"><code id="greet-check">python - &lt;&lt;'PY'
+import asyncio
+from greet import PLUGIN
+
+tool = PLUGIN.tools[0]
+result = asyncio.run(tool.execute({"name": "小林"}))
+assert result.ok and result.value == "你好，小林！"
+print(result.value)
+PY</code></pre>
+      </div>
+    </section>
+
+    <section>
+      <h2>在管理台启用并核对</h2>
+      <ol>
+        <li>在「插件」页点「添加模块」，填入 <code>./greet.py</code>，勾选「启用」。相对路径从启动配置所在目录算起。</li>
+        <li>「插件名筛选」留空即可启用所有已导入的插件。已有筛选时，另起一行添加 <code>welcome</code>，不要填工具名或路径。</li>
+        <li>点「保存并应用」，核对各页改动和风险后确认。在「当前插件与贡献」找到已启用的 <code>welcome</code>，核对「工具」一栏有 <code>greet</code>。</li>
+      </ol>
+      <p><strong>注册不等于调用授权。</strong>每轮可以调用哪些工具由路由决定。示例中
+        <code>PromptSection</code> 的 <code>tools</code> 只控制提示词何时显示，不授予权限。</p>
+    </section>
+
+    <section>
+      <h2>停用并保留路径</h2>
+      <p>取消勾选 <code>./greet.py</code> 旁的「启用」，再次「保存并应用」并确认。
+        「当前插件与贡献」中不再显示 <code>welcome</code> 及其工具 <code>greet</code>，模块路径仍保留，方便重新启用。</p>
+    </section>
+  </main>
+</body>
+</html>

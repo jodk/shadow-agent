@@ -1,0 +1,284 @@
+classDiagram
+    class ReActAgent {
+        +ChatModel model
+        +ToolRegistry tools
+        +PromptComposer prompt_composer
+        +HookManager hooks
+        +str system_prompt
+        +int max_steps
+        +__init__(model, tools, system_prompt, max_steps, prompt_composer, hooks)
+        +stream(messages, additional_instructions, allowed_tool_names) AsyncIterator~AgentEvent~
+        +run(messages, additional_instructions, allowed_tool_names) str
+    }
+
+    class AgentNodes {
+        +ChatModel model
+        +ToolRegistry tools
+        +PromptComposer prompt_composer
+        +HookManager hooks
+        +prepare(state, config) Dict
+        +call_model(state, config) Dict
+        +execute_tools(state, config) Dict
+        +complete(state, config) Dict
+        +limit_reached(state, config) Dict
+    }
+
+    class AgentState {
+        <<TypedDict>>
+        +messages: List~Dict~
+        +additional_instructions: str
+        +allowed_tool_names: List~str~
+        +system_prompt: str
+        +step: int
+        +usage: Dict
+        +pending_tool_calls: List~Dict~
+        +status: str
+        +error: str
+    }
+
+    class PromptSection {
+        +str name
+        +Any content
+        +int order
+        +str scope
+        +bool requires_tools
+        +Any enabled
+        +Iterable tools
+        +render(variables) str
+        +render_sync(variables) str
+    }
+
+    class PromptComposer {
+        +Dict sections
+        +register(section) void
+        +unregister(name) void
+        +override(name, content, scope) PromptComposer
+        +append(name, content, scope) PromptComposer
+        +compose(base_prompt, kwargs) str
+        +acompose(base_prompt, kwargs) str
+    }
+
+    class HookManager {
+        +Dict handlers
+        +on(event, handler, priority) Handler
+        +off(event, handler) void
+        +emit(event, payload) List~Any~
+        +waterfall(event, payload) Any
+    }
+
+    class ToolMiddleware {
+        +str name
+        +Handler pre
+        +Handler post
+        +Handler execute
+        +float timeout_seconds
+        +int retries
+    }
+
+    class ToolPipeline {
+        +List middlewares
+        +Dict metrics
+        +register(middleware) void
+        +execute(tool_or_name, arguments, handler) Any
+    }
+
+    class Plugin {
+        +str name
+        +List prompt_sections
+        +List middlewares
+        +Dict hooks
+        +List mcp_servers
+        +List skill_directories
+        +List long_task_observers
+        +bool enabled
+    }
+
+    class PluginRegistry {
+        +Dict plugins
+        +register(plugin, kwargs) void
+        +enable(name) void
+        +disable(name) void
+        +install(prompt, middleware, hooks) Dict
+        +extensions() Dict
+    }
+
+    class Tool {
+        +str name
+        +str description
+        +Dict parameters
+        +Handler handler
+        +str server_name
+        +Dict connection_registration
+        +openai_definition() Dict
+        +execute(arguments) ToolResult
+    }
+
+    class ToolResult {
+        +bool ok
+        +Any value
+        +str error
+        +to_json() str
+    }
+
+    class ToolRegistry {
+        +Dict tools
+        +ToolPipeline pipeline
+        +HookManager hooks
+        +List post_call_observers
+        +register(tool) void
+        +definitions(allowed_names) List~Dict~
+        +execute(name, arguments, allowed_names) ToolResult
+        +add_post_call_observer(observer) void
+    }
+
+    class MCPToolProvider {
+        +MCPServerConfig config
+        +Session session
+        +connect() List~Tool~
+        +close() Async
+        +adapt(mcp_tool) Tool
+    }
+
+    class MCPToolCatalog {
+        <<planned extension of MCPToolProvider>>
+        +list_lightweight() List~Dict~
+        +load_tools(names) List~Tool~
+        +server_instructions() str
+        +reconnect(attempt) Async
+    }
+
+    class LoadedSkill {
+        +str name
+        +str description
+        +List keywords
+        +Path instruction_path
+        +List tool_names
+        +str when_to_use
+        +Dict metadata
+        +bool disable_model_invocation
+        +bool user_invocable
+        +load_instructions() str
+    }
+
+    class LoadedSkills {
+        +List skills
+        +List tools
+        +instructions() str
+    }
+
+    class SkillLoader {
+        +List directories
+        +load() LoadedSkills
+    }
+
+    class CapabilityRouter {
+        +CapabilityCatalog catalog
+        +ToolRegistry registry
+        +resolve(message) CapabilitySelection
+    }
+
+    class LongTaskContract {
+        +str family
+        +str task_key
+        +str handle
+        +str submit_tool
+        +str watch_tool
+        +Dict watch_args
+        +float poll_interval_seconds
+        +float timeout_seconds
+        +Dict terminal
+        +Dict retry_policy
+        +List evidence_required
+        +Dict conn_ctx
+        +str dedup_key
+        +str contract_hash
+    }
+
+    class LongTaskToolObserver {
+        +AsyncMCPTaskManager manager
+        +observe(tool, arguments, result) ToolResult
+        +register_task(...) Dict
+    }
+
+    class AsyncTaskStore {
+        <<abstract>>
+        +upsert(user_id, conversation_id, task) void
+        +get(user_id, conversation_id, task_id) Dict
+        +list(user_id) List~Dict~
+        +update(user_id, conversation_id, task) void
+        +find_by_dedup_key(...) Dict
+        +claim(...) Dict
+        +complete(...) bool
+        +lock_terminal_and_derive_wakeup(...) Dict
+        +claim_wakeup(...) Dict
+        +complete_wakeup(...) bool
+    }
+
+    class SQLiteTaskStore {
+        +str path
+        +Connection connection
+        +upsert(...)
+        +claim(...)
+        +lock_terminal_and_derive_wakeup(...)
+    }
+
+    class AsyncMCPTaskManager {
+        +AsyncTaskStore store
+        +WakeupAdapter wakeup_adapter
+        +str owner
+        +register(user_id, conversation_id, task) Dict
+        +restore() int
+        +run_once(wait, now) Async
+        +cancel_task(...) Dict
+        +set_tools(tools) void
+        +shutdown() Async
+    }
+
+    class ProofModule {
+        <<long_tasks/proof.py>>
+        +extract_evidence(payload) Dict
+        +validate_terminal_evidence(...) Dict
+        +build_terminal_proof(...) Dict
+        +verify_proof_chain(chain) bool
+    }
+
+    class WakeupAdapter {
+        <<abstract>>
+        +deliver(user_id, conversation_id, wakeup_task, payload) bool
+    }
+
+    class SessionWakeupAdapter {
+        +deliver(user_id, conversation_id, wakeup_task, payload) bool
+    }
+
+    ReActAgent *-- AgentNodes
+    ReActAgent *-- PromptComposer
+    ReActAgent *-- HookManager
+    AgentNodes --> AgentState
+    AgentNodes --> ToolRegistry
+    AgentNodes --> PromptComposer
+    AgentNodes --> HookManager
+    PromptComposer o-- PromptSection
+    ToolPipeline o-- ToolMiddleware
+    ToolRegistry --> ToolPipeline
+    ToolRegistry --> Tool
+    ToolRegistry --> HookManager
+    Tool --> ToolResult
+    PluginRegistry o-- Plugin
+    PluginRegistry --> PromptComposer
+    PluginRegistry --> ToolPipeline
+    PluginRegistry --> HookManager
+    MCPToolProvider --> Tool
+    MCPToolCatalog ..> MCPToolProvider
+    SkillLoader o-- LoadedSkill
+    SkillLoader --> LoadedSkills
+    CapabilityRouter --> SkillLoader
+    CapabilityRouter --> ToolRegistry
+    LongTaskToolObserver --> AsyncMCPTaskManager
+    LongTaskToolObserver --> LongTaskContract
+    AsyncMCPTaskManager --> AsyncTaskStore
+    SQLiteTaskStore --|> AsyncTaskStore
+    AsyncMCPTaskManager --> ProofModule
+    AsyncMCPTaskManager --> WakeupAdapter
+    SessionWakeupAdapter --|> WakeupAdapter
+    AsyncMCPTaskManager --> MCPToolProvider

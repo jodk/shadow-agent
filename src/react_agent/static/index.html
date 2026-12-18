@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>ReAct Agent</title>
+    <title>Agent 工作区 · ReAct Agent</title>
     <link rel="stylesheet" href="/static/styles.css">
     <link rel="stylesheet" href="/static/vendor/katex.min.css">
   </head>
@@ -11,32 +11,63 @@
     <main class="app-shell">
       <aside class="sidebar">
         <div class="sidebar-brand">
-          <div class="brand-mark" aria-hidden="true">R</div>
-          <div class="brand-copy">
-            <strong>ReAct Agent</strong>
-            <span>学习工作区</span>
-          </div>
+          <svg class="brand-mark" viewBox="0 0 36 36" aria-hidden="true">
+            <rect width="36" height="36" rx="10" fill="currentColor"/>
+            <path d="M8 15 18 9l10 6-10 6z" fill="#fff"/>
+            <path d="m8 20 10 6 10-6" stroke="#a8f2ce" stroke-width="3" fill="none"/>
+          </svg>
+          <strong>ReAct Agent</strong>
+          <a class="admin-entry-link" href="/admin" title="打开本机管理台">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/>
+            </svg>管理台
+          </a>
         </div>
         <button id="new-session-button" class="new-session-button" type="button">
           <span class="button-icon" aria-hidden="true">＋</span>
           <span>新建会话</span>
-          <kbd>⌘ N</kbd>
+        </button>
+        <button id="session-toggle" type="button" aria-controls="session-list" aria-expanded="false">
+          历史会话
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <path d="m4 6 4 4 4-4" stroke="currentColor" fill="none" stroke-width="1.5"/>
+          </svg>
         </button>
         <div class="sidebar-section-label">
-          <span>会话</span>
+          <span>历史会话</span>
           <span id="session-count" class="session-count">0</span>
         </div>
         <div id="session-list" class="session-list" aria-label="会话列表"></div>
-        <div class="sidebar-footer">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span>本地 SQLite 已连接</span>
-        </div>
+        <!-- 只链接到本机管理台，不在聊天页读取配置或保存管理令牌。 -->
+        <nav class="config-nav" aria-label="快捷配置">
+          <span>快捷配置</span>
+          <a href="/admin#models">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/></svg>
+            模型
+          </a>
+          <a href="/admin#prompts">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM14 3v6h6M8 12h8m-8 4h5"/></svg>
+            提示词
+          </a>
+          <a href="/admin#skills">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 3c0 6-3 9-8 9 5 0 8 3 8 9 0-6 3-9 8-9-5 0-8-3-8-9zM19 2v6m-3-3h6m-3 11v4m-2-2h4"/></svg>
+            技能
+          </a>
+          <a href="/admin#mcp">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-3 8-2 2a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m0-2 2-2a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"/></svg>
+            MCP
+          </a>
+          <a href="/admin#plugins">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 3v7M14 6.5h7"/></svg>
+            插件
+          </a>
+        </nav>
       </aside>
 
       <section class="workspace">
         <header class="workspace-header">
           <div class="conversation-heading">
-            <span class="eyebrow">对话</span>
+            <span class="eyebrow">Agent 工作区</span>
             <h1 id="conversation-title">新会话</h1>
           </div>
           <div class="header-actions">
@@ -63,23 +94,45 @@
             </div>
             <span id="usage-source" class="usage-source">等待第一轮对话</span>
             <button id="clear-button" class="header-icon-button" type="button" title="清空当前会话" aria-label="清空当前会话">
-              <span aria-hidden="true">⌫</span>
+              <svg width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" fill="none" aria-hidden="true">
+                <path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>
+              </svg>
             </button>
           </div>
         </header>
 
         <section id="messages" class="messages" aria-live="polite">
           <div class="welcome-state">
-            <div class="welcome-icon" aria-hidden="true">✦</div>
-            <h2>开始一段对话</h2>
-            <p>输入问题，观察模型如何组织回答并调用工具。</p>
+            <svg class="welcome-art" viewBox="0 0 204 116" aria-hidden="true">
+              <defs>
+                <linearGradient id="plate" x2="1" y2=".5">
+                  <stop stop-color="#47af8c"/><stop offset="1" stop-color="#095648"/>
+                </linearGradient>
+                <linearGradient id="glass" x2=".7" y2="1">
+                  <stop stop-color="#c8ffe2"/><stop offset="1" stop-color="#6ad3ae"/>
+                </linearGradient>
+                <path id="layer" d="m57 37 40-21q5-3 10 0l40 21q6 4 0 8l-40 21q-5 3-10 0L57 45q-6-4 0-8Z"/>
+              </defs>
+              <path d="m5 69 97-51 97 51M5 41l97 51 97-51M30 68l72 38 72-38" fill="none" stroke="#9fcebf" stroke-dasharray="3 4"/>
+              <g fill="#47af8c"><circle cx="24" cy="51" r="2.5"/><circle cx="180" cy="59" r="2.5"/></g>
+              <g fill="url(#plate)" stroke="#bdf6da">
+                <use href="#layer" y="32"/><use href="#layer" y="16"/>
+                <use href="#layer" fill="url(#glass)" stroke="#63c9a4"/>
+              </g>
+              <path fill="#125449" d="M102 25q0 14 23 16-23 2-23 16 0-14-23-16 23-2 23-16Z"/>
+            </svg>
+            <h2>今天想完成什么？</h2>
+            <p>直接提问，或输入 /技能名 来调用已启用的技能。</p>
+            <button id="use-agent" type="button" aria-controls="message-input">
+              使用 Agent <span aria-hidden="true">↓</span>
+            </button>
           </div>
         </section>
 
         <footer class="composer-area">
           <form id="chat-form" class="composer">
             <label class="sr-only" for="message-input">消息</label>
-            <textarea id="message-input" rows="1" placeholder="输入消息..." required></textarea>
+            <textarea id="message-input" rows="1" placeholder="给 Agent 发送消息…" required></textarea>
             <div class="composer-toolbar">
               <span class="composer-hint">Enter 发送 · Shift + Enter 换行</span>
               <div class="composer-actions">
@@ -103,6 +156,7 @@
     <script src="/static/vendor/purify.min.js"></script>
     <script src="/static/vendor/katex.min.js"></script>
     <script src="/static/vendor/auto-render.min.js"></script>
-    <script src="/static/app.js?v=20261014-markdown1" defer></script>
+    <script src="/static/sse.js" defer></script>
+    <script src="/static/app.js" defer></script>
   </body>
 </html>
