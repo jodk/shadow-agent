@@ -24,7 +24,7 @@ def path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("T02_TEST_KEY", "private-expanded")
     file = tmp_path / "agent.yml"
     file.write_text("""# 此行也参与版本计算
-model: {model: demo, api_key: '${T02_TEST_KEY}', base_url: 'https://model.test/v1'}
+models: {active: default, presets: [{id: default, name: 默认模型, model: demo, api_key: '${T02_TEST_KEY}', base_url: 'https://model.test/v1'}]}
 agent: {max_steps: 7}
 harness:
   prompt_sections: [{name: rules, content: '保持简洁', order: 1, requires_tools: true}]
@@ -93,7 +93,7 @@ def test_legacy_roundtrip_projection_and_merge(path: Path) -> None:
 ])
 def test_non_reference_model_keys_remain_write_only(path: Path, key: str) -> None:
     data = yaml.safe_load(path.read_bytes())
-    data["model"]["api_key"] = key
+    data["models"]["presets"][0]["api_key"] = key
     view = public_config(yaml.safe_dump(data).encode())
     preset = view["models"]["presets"][0]
     assert preset["keyConfigured"] is True

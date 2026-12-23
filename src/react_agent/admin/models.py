@@ -49,6 +49,7 @@ class _Models(_Form):
 
 class _Agent(_Form):
     system_prompt: _Text
+    # 管理台表单开启 strict 校验，使用 JSON 字面量避免把字符串隐式转换成枚举。
 
 
 class _Section(_Form):

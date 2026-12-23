@@ -1,0 +1,113 @@
+sequenceDiagram
+    autonumber
+    actor User
+    participant API as FastAPI API
+    participant Chat as ChatService
+    participant Memory as SQLiteMemory
+    participant Router as CapabilityRouter
+    participant Checkpoint as AgentCheckpointManager
+    participant Index as RunIndex
+    participant Runtime as AgentRuntime
+    participant Engine as AgentEngine
+    participant Graph as ReAct / Plan Graph
+    participant Saver as AsyncSqliteSaver
+    participant Ledger as ToolExecutionLedger
+    participant Approval as ApprovalStore
+    participant Tasks as SQLiteTaskStore
+
+    Note over API,Saver: New message uses a fresh checkpoint namespace
+    User->>API: POST chat/stream execution_mode=new_message
+    API->>Chat: stream(session_id, message, permission_mode)
+    Chat->>Chat: acquire session lock
+    Chat->>Memory: append user message with input_message_id
+    Chat->>Memory: build context(current_message=message)
+    Memory-->>Chat: history and retrieved context
+    Chat->>Router: route(message)
+    Router-->>Chat: skills, tool names, instructions
+    Chat->>Checkpoint: new_identity(user_id, session_id, request_id)
+    Checkpoint-->>Chat: thread_id, checkpoint_ns, run_id
+    Chat->>Index: create running agent_run
+    Chat->>Runtime: stream(context, execution, permission context)
+    Runtime->>Engine: stream(new message execution)
+    Engine->>Engine: infer_strategy(message)
+    Engine->>Graph: select ReAct or Plan-and-Execute
+    Engine->>Graph: ainvoke(initial_state, thread_id, checkpoint_ns)
+    Graph->>Saver: write checkpoint after each super-step
+    Saver-->>Graph: checkpoint_id
+    Graph-->>Engine: model and tool events
+    Engine-->>Chat: connected, deltas, tool events
+
+    alt Read-only tool
+        Graph->>Ledger: reserve(thread_id, namespace, tool_call_id)
+        Ledger-->>Graph: new call
+        Graph->>Ledger: mark_running
+        Graph->>Graph: execute read-only tool
+        Graph->>Ledger: mark_succeeded(result)
+        Graph->>Saver: persist tool result and next state
+    else Side-effect tool in full access
+        Graph->>Ledger: reserve stable idempotency key
+        Ledger-->>Graph: new or existing call
+        Graph->>Ledger: mark_running
+        Graph->>Graph: execute with external idempotency key
+        Graph->>Ledger: mark_succeeded(result)
+        Graph->>Saver: persist completed tool state
+    else Side-effect tool in ask for approval
+        Graph->>Ledger: reserve tool call
+        Graph->>Approval: persist pending approval
+        Approval-->>Graph: approval_id
+        Graph-->>Chat: approval_required
+        User->>API: approve or reject approval_id
+        API->>Approval: decide(approval_id)
+        Approval->>Saver: persist approval outcome reference
+        Approval-->>Graph: resume decision
+        Graph->>Ledger: mark_running
+        Graph->>Graph: execute only after approval
+        Graph->>Ledger: mark_succeeded or mark_failed
+        Graph->>Saver: persist next state
+    end
+
+    alt Process crash or stream disconnect
+        Graph--xSaver: execution stops after last committed checkpoint
+        Checkpoint->>Index: mark interrupted with last checkpoint
+        Chat-->>API: resumable run and resume token
+    else Normal completion
+        Graph->>Saver: persist completed state
+        Graph-->>Engine: assistant_completed
+        Engine-->>Chat: final answer
+        Chat->>Memory: idempotent append assistant message
+        Chat->>Index: mark completed
+        Chat-->>API: done event
+    end
+
+    Note over API,Saver: Resume requires explicit token and does not append the old user message
+    User->>API: POST chat/stream execution_mode=resume resume_token
+    API->>Chat: resume(session_id, resume_token, permission_mode)
+    Chat->>Checkpoint: decode and validate token
+    Checkpoint->>Index: verify user, session, status and graph version
+    Index-->>Checkpoint: valid run metadata
+    Checkpoint->>Saver: aget_tuple(thread_id, namespace, checkpoint_id)
+    Saver-->>Checkpoint: checkpoint state and metadata
+    Checkpoint-->>Chat: validated identity and saved strategy
+    Chat->>Runtime: stream(resume execution, rebound permission context)
+    Runtime->>Engine: stream(resume execution)
+    Engine->>Graph: select saved strategy without rerouting
+    Engine->>Graph: ainvoke(resume config with checkpoint_id)
+    Graph->>Ledger: inspect tool call before side effect
+    alt Ledger says succeeded
+        Ledger-->>Graph: reuse stored result
+    else Ledger says running or unknown
+        Ledger-->>Graph: require query or safe failure
+    else Ledger has no completed call
+        Graph->>Ledger: reserve and execute under current permission
+    end
+    Graph->>Saver: persist new descendant checkpoint
+    Graph-->>Chat: only newly produced events
+    Chat-->>API: resumed stream and final result
+
+    Note over Chat,Tasks: Long tasks keep their own WATCH / WAKEUP state machine
+    Graph->>Tasks: register_once(dedup_key) when tool declares long task
+    Tasks-->>Graph: task_id
+    Graph->>Saver: save task reference only
+    Tasks->>Tasks: WATCH polling, lease, terminal lock and WAKEUP
+    Tasks-->>Memory: idempotent wakeup delivery
+    Note over Tasks,Graph: Ordinary checkpoint resume never performs WATCH polling

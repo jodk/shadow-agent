@@ -191,6 +191,54 @@ async def test_cross_session_context_contains_name_for_new_question(tmp_path: Pa
     assert "我叫什么名字" not in context_text
 
 
+@pytest.mark.asyncio
+async def test_cross_session_memory_does_not_inject_unrelated_recent_questions(
+    tmp_path: Path,
+):
+    memory = SQLiteMemory(tmp_path / "memory.db")
+    memory.append_message(
+        "old-session",
+        {"role": "user", "content": "写一个冒泡排序"},
+    )
+    memory.append_message(
+        "old-session",
+        {"role": "assistant", "content": "这是上一轮的冒泡排序答案"},
+    )
+    memory.append_message(
+        "other-session",
+        {"role": "user", "content": "你好你是哪个模型"},
+    )
+    memory.append_message(
+        "other-session",
+        {"role": "assistant", "content": "这是上一轮的模型身份答案"},
+    )
+    memory.append_message(
+        "disk-session",
+        {"role": "user", "content": "分析下磁盘，清理不用的文件"},
+    )
+    memory.append_message(
+        "disk-session",
+        {"role": "assistant", "content": "这是上一轮的磁盘清理答案"},
+    )
+
+    context = await memory.build_context(
+        "new-session",
+        current_message="清理磁盘无用文件",
+        recent_limit=8,
+        keyword_limit=5,
+        vector_limit=0,
+        fused_limit=5,
+        cross_session=True,
+    )
+    context_text = json.dumps(context, ensure_ascii=False)
+
+    assert "冒泡排序" not in context_text
+    assert "哪个模型" not in context_text
+    assert "上一轮的冒泡排序答案" not in context_text
+    assert "上一轮的模型身份答案" not in context_text
+    assert "上一轮的磁盘清理答案" not in context_text
+
+
 def test_session_usage_is_accumulated_and_deleted_with_session(tmp_path: Path):
     memory = SQLiteMemory(tmp_path / "memory.db")
 

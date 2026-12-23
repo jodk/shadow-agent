@@ -316,14 +316,6 @@ class MCPToolProvider:
             original_name = str(item.name)
             primary_name = self._public_name(original_name)
             adapted.append(self._adapt(item, primary_name))
-            # 命名空间模式默认仍保留旧名称别名，方便已有 Prompt 和调用方平滑迁移。
-            # 别名是否最终注册由工厂在发生名称冲突时决定。
-            if (
-                self.config.namespace_tools
-                and self.config.expose_legacy_names
-                and original_name != primary_name
-            ):
-                adapted.append(self._adapt(item, original_name, legacy_alias=True))
         return adapted
 
     def _load_tools_tool(self) -> Tool:
@@ -383,7 +375,6 @@ class MCPToolProvider:
         mcp_tool: Any,
         public_name: str | None = None,
         *,
-        legacy_alias: bool = False,
         lazy_loaded: bool = False,
     ) -> Tool:
         """把 MCP SDK 的工具对象包装成内部 Tool。"""
@@ -437,7 +428,6 @@ class MCPToolProvider:
             server_name=self.config.name,
             connection_registration=dict(self._registration),
             always_expose=False,
-            legacy_alias=legacy_alias,
             lazy_loaded=lazy_loaded,
         )
 

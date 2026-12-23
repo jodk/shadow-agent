@@ -517,43 +517,6 @@ class SQLiteMemory:
         )
         return messages
 
-    def get_recent_long_term_messages(
-        self, session_id: str, limit: int = 8
-    ) -> List[MemoryHit]:
-        """读取其他会话最近的用户事实候选。
-
-        仅作为 BM25/向量没有命中时的兜底，不会把全部历史塞进上下文。
-        优先选择用户消息，因为“我叫某某”“我喜欢某某”这类长期事实通常由用户
-        直接陈述；排除当前会话，避免重复当前上下文。
-        """
-        with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT id, payload
-                FROM messages
-                WHERE session_id <> ? AND role = 'user'
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (session_id, limit),
-            ).fetchall()
-        # 列表推导式把数据库行转换成 MemoryHit 对象列表。
-        hits = [
-            MemoryHit(
-                message_id=int(row["id"]),
-                message=json.loads(row["payload"]),
-                score=0.0,
-                source="recent_long_term",
-            )
-            for row in rows
-        ]
-        logger.info(
-            "memory_long_term_fallback session_id=%s candidate_count=%d",
-            session_id,
-            len(hits),
-        )
-        return hits
-
     def search_keyword(
         self,
         session_id: Optional[str],
@@ -566,8 +529,10 @@ class SQLiteMemory:
         FTS5 查询语法可能包含特殊字符。这里把用户输入拆成 token 并加引号，
         避免普通中文或英文问题意外变成 FTS 操作符。
         """
-        # 正则表达式把输入切成可搜索片段；\w 表示字母、数字或下划线。
-        tokens = re.findall(r"[\w\u4e00-\u9fff]+", query, flags=re.UNICODE)
+        # 英文按词检索，中文按单字检索。SQLite unicode61 tokenizer 不会把
+        # 中文短句稳定拆成可命中的词，因此“我叫什么名字”需要能够命中
+        # “我叫张德坤”这类历史事实。
+        tokens = re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]", query)
         if not tokens:
             logger.info(
                 "memory_keyword_search session_scope=%s query_token_count=0 hit_count=0",
@@ -758,15 +723,19 @@ class SQLiteMemory:
             k=rrf_k,
             limit=fused_limit,
         )
-        # 跨会话时始终补充少量最近用户事实，避免“我叫什么”这类问题因
-        # 无关键词命中或出现无关命中而完全拿不到姓名记忆。
-        fallback_hits: List[MemoryHit] = []
-        if cross_session and fused_limit > 0:
-            fallback_hits = self.get_recent_long_term_messages(
-                session_id,
-                limit=max(1, fused_limit // 2),
-            )
-        all_hits = fused_hits + fallback_hits
+        # 跨会话记忆只允许带入相关的用户消息。旧 assistant 答案属于上一轮
+        # 任务结果，不能再次作为当前回答的素材，否则模型可能复述旧答案。
+        # 不再无条件补充其他会话的最近消息，避免把完全无关的历史问题带入本轮。
+        if cross_session:
+            fused_hits = [
+                hit
+                for hit in fused_hits
+                if (
+                    hit.message.get("role") == "user"
+                    or hit.message.get("type") == "async-task-terminal"
+                )
+            ]
+        all_hits = fused_hits
 
         # 用字典按 message_id 去重；同一个 key 后续赋值会覆盖旧值。
         selected: Dict[int, Dict[str, Any]] = {}
@@ -823,7 +792,7 @@ class SQLiteMemory:
             len(keyword_hits),
             len(vector_hits),
             len(fused_hits),
-            len(fallback_hits),
+            0,
             len(safe_recalled),
             len(context),
         )

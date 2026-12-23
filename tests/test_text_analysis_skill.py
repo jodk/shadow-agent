@@ -14,7 +14,10 @@ def text_analysis_tools():
         / "text-analysis"
     )
     loaded = SkillLoader([skill_root]).load()
-    return {item.name: item for item in loaded.tools}, loaded.instructions
+    return (
+        {item.name: item for item in loaded.tools},
+        "\n\n".join(skill.load_instructions() for skill in loaded.skills),
+    )
 
 
 def test_text_analysis_skill_is_discovered(text_analysis_tools):

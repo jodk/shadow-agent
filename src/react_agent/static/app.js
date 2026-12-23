@@ -16,6 +16,8 @@ const turnOutputTokens = document.querySelector("#turn-output-tokens");
 const turnTotalTokens = document.querySelector("#turn-total-tokens");
 const sessionTotalTokens = document.querySelector("#session-total-tokens");
 const usageSource = document.querySelector("#usage-source");
+const permissionButton = document.querySelector("#permission-button");
+const permissionMenu = document.querySelector("#permission-menu");
 const sessionId = localStorage.getItem("react-agent-session") || crypto.randomUUID();
 localStorage.setItem("react-agent-session", sessionId);
 
@@ -23,12 +25,43 @@ let controller = null;
 let activeSessionId = sessionId;
 let streamingAssistant = null;
 let renderTimer = null;
+let requestSequence = 0;
+let viewSequence = 0;
+let permissionMode = "full_access";
+const approvalCards = new Map();
 const emptyUsage = {
   prompt_tokens: 0,
   completion_tokens: 0,
   total_tokens: 0,
   estimated: false,
 };
+
+function cancelAssistantRender() {
+  if (renderTimer !== null) {
+    window.cancelAnimationFrame(renderTimer);
+    renderTimer = null;
+  }
+}
+
+function invalidateActiveRequest() {
+  // 先使请求失效，再 abort。某些浏览器或代理会在 abort 后仍交付
+  // 已经排队的 SSE 帧，旧帧不能再修改新会话的界面。
+  requestSequence += 1;
+  const currentController = controller;
+  controller = null;
+  currentController?.abort();
+  cancelAssistantRender();
+  streamingAssistant = null;
+  sendButton.disabled = false;
+  stopButton.hidden = true;
+}
+
+function isCurrentRequest(sequence, requestSessionId) {
+  return (
+    sequence === requestSequence &&
+    requestSessionId === activeSessionId
+  );
+}
 
 function updateUsage(usage, target) {
   const value = { ...emptyUsage, ...(usage || {}) };
@@ -42,6 +75,55 @@ function updateUsage(usage, target) {
   usageSource.textContent = value.estimated
     ? "Token 为估算值，模型服务未返回 usage"
     : "Token 来自模型 API usage";
+}
+
+function permissionLabel(mode) {
+  return mode === "ask_for_approval" ? "Ask for approval" : "Full access";
+}
+
+function updatePermissionControl() {
+  permissionButton.textContent = `权限：${permissionLabel(permissionMode)}`;
+  permissionButton.setAttribute("aria-expanded", String(!permissionMenu.hidden));
+  permissionMenu.querySelectorAll("[data-permission-mode]").forEach((button) => {
+    button.classList.toggle(
+      "selected",
+      button.dataset.permissionMode === permissionMode,
+    );
+  });
+}
+
+async function loadPermissions(
+  sessionIdForLoad = activeSessionId,
+  sequence = viewSequence,
+) {
+  const response = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionIdForLoad)}/permissions`,
+  );
+  if (!response.ok) throw new Error(`Failed to load permissions: ${response.status}`);
+  const data = await response.json();
+  if (sequence !== viewSequence || sessionIdForLoad !== activeSessionId) return;
+  permissionMode = data.permission_mode || "full_access";
+  updatePermissionControl();
+}
+
+async function changePermissionMode(mode) {
+  if (mode !== "full_access" && mode !== "ask_for_approval") return;
+  const sessionIdForChange = activeSessionId;
+  const sequence = viewSequence;
+  const response = await fetch(
+    `/api/sessions/${encodeURIComponent(sessionIdForChange)}/permissions`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ permission_mode: mode }),
+    },
+  );
+  if (!response.ok) throw new Error(`Failed to change permissions: ${response.status}`);
+  const data = await response.json();
+  if (sequence !== viewSequence || sessionIdForChange !== activeSessionId) return;
+  permissionMode = data.permission_mode || mode;
+  permissionMenu.hidden = true;
+  updatePermissionControl();
 }
 
 function clearEmptyState() {
@@ -176,7 +258,109 @@ function appendTool(data, finished = false) {
   messages.scrollTop = messages.scrollHeight;
 }
 
+function appendPlan(data) {
+  clearEmptyState();
+  const row = document.createElement("div");
+  row.className = "message-row plan";
+  const element = document.createElement("details");
+  element.className = "tool-event";
+  element.open = true;
+  const summary = document.createElement("summary");
+  const steps = Array.isArray(data?.steps) ? data.steps : [];
+  summary.textContent = `执行计划 · ${steps.length} 步`;
+  const list = document.createElement("ol");
+  for (const step of steps) {
+    const item = document.createElement("li");
+    item.textContent = step;
+    list.appendChild(item);
+  }
+  element.append(summary, list);
+  row.appendChild(element);
+  messages.appendChild(row);
+  messages.scrollTop = messages.scrollHeight;
+}
+
+function appendApproval(data, ownerSessionId = activeSessionId) {
+  clearEmptyState();
+  const approvalId = data.approval_id;
+  if (!approvalId || approvalCards.has(approvalId)) return;
+
+  const row = document.createElement("div");
+  row.className = "message-row approval-row";
+  row.dataset.approvalId = approvalId;
+  const card = document.createElement("div");
+  card.className = "approval-card";
+
+  const title = document.createElement("strong");
+  title.textContent = `等待批准：${data.tool_name || "工具调用"}`;
+  const detail = document.createElement("p");
+  detail.textContent = "Agent 请求执行下面的工具调用。请确认参数后再决定。";
+  const argumentsView = document.createElement("pre");
+  argumentsView.textContent = JSON.stringify(data.arguments || {}, null, 2);
+
+  const actions = document.createElement("div");
+  actions.className = "approval-actions";
+  const approveButton = document.createElement("button");
+  approveButton.type = "button";
+  approveButton.className = "approval-approve";
+  approveButton.textContent = "批准";
+  const rejectButton = document.createElement("button");
+  rejectButton.type = "button";
+  rejectButton.className = "approval-reject";
+  rejectButton.textContent = "拒绝";
+  actions.append(approveButton, rejectButton);
+
+  card.append(title, detail, argumentsView, actions);
+  row.appendChild(card);
+  messages.appendChild(row);
+  messages.scrollTop = messages.scrollHeight;
+  approvalCards.set(approvalId, {
+    row,
+    card,
+    title,
+    actions,
+    approveButton,
+    rejectButton,
+  });
+
+  const decide = async (decision) => {
+    approveButton.disabled = true;
+    rejectButton.disabled = true;
+    try {
+      const response = await fetch(
+        `/api/chat/approvals/${encodeURIComponent(approvalId)}/${decision}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: ownerSessionId }),
+        },
+      );
+      if (!response.ok) {
+        const message = await response.text();
+        throw new Error(`${response.status} ${message}`);
+      }
+      resolveApproval(await response.json());
+    } catch (error) {
+      approveButton.disabled = false;
+      rejectButton.disabled = false;
+      detail.textContent = `审批失败：${error.message}`;
+    }
+  };
+  approveButton.addEventListener("click", () => decide("approve"));
+  rejectButton.addEventListener("click", () => decide("reject"));
+}
+
+function resolveApproval(data) {
+  const item = approvalCards.get(data.approval_id);
+  if (!item) return;
+  item.title.textContent = `${data.status === "approved" ? "已批准" : "已拒绝"}：${data.tool_name || "工具调用"}`;
+  item.card.classList.add(`approval-${data.status || "resolved"}`);
+  item.actions.replaceChildren();
+  messages.scrollTop = messages.scrollHeight;
+}
+
 function resetMessages() {
+  approvalCards.clear();
   messages.replaceChildren(welcome);
   messages.scrollTop = 0;
 }
@@ -232,10 +416,13 @@ function renderSessionList(sessions) {
 }
 
 async function deleteSession(sessionToDelete) {
-  if (controller) return;
   if (!window.confirm("确定删除这个会话吗？删除后无法恢复。")) return;
 
   try {
+    if (sessionToDelete === activeSessionId) {
+      invalidateActiveRequest();
+      viewSequence += 1;
+    }
     const response = await fetch(
       `/api/sessions/${encodeURIComponent(sessionToDelete)}`,
       { method: "DELETE" },
@@ -251,6 +438,7 @@ async function deleteSession(sessionToDelete) {
       updateUsage(emptyUsage, "session");
     }
     await loadSessions();
+    await loadPermissions(activeSessionId, viewSequence);
     input.focus();
   } catch (error) {
     appendMessage("assistant", `删除会话失败：${error.message}`);
@@ -263,10 +451,14 @@ async function loadSessions() {
   renderSessionList(await response.json());
 }
 
-async function loadHistory() {
-  const response = await fetch(`/api/sessions/${encodeURIComponent(activeSessionId)}`);
+async function loadHistory(
+  sessionIdForLoad = activeSessionId,
+  sequence = viewSequence,
+) {
+  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionIdForLoad)}`);
   if (!response.ok) throw new Error(`Failed to load session: ${response.status}`);
   const data = await response.json();
+  if (sequence !== viewSequence || sessionIdForLoad !== activeSessionId) return;
   resetMessages();
   data.messages.forEach((message) => appendMessage(message.role, message.content));
   resetTurnUsage();
@@ -277,13 +469,16 @@ async function loadHistory() {
 }
 
 async function selectSession(nextSessionId) {
-  if (controller) return;
   sessionToggle.setAttribute("aria-expanded", "false");
   if (nextSessionId === activeSessionId) return;
+  invalidateActiveRequest();
+  viewSequence += 1;
+  const sequence = viewSequence;
   activeSessionId = nextSessionId;
   localStorage.setItem("react-agent-session", activeSessionId);
   try {
-    await loadHistory();
+    await loadHistory(activeSessionId, sequence);
+    await loadPermissions(activeSessionId, sequence);
     await loadSessions();
   } catch (error) {
     appendMessage("assistant", `加载会话失败：${error.message}`);
@@ -291,14 +486,16 @@ async function selectSession(nextSessionId) {
 }
 
 async function createSession() {
-  if (controller) return;
   sessionToggle.setAttribute("aria-expanded", "false");
+  invalidateActiveRequest();
+  viewSequence += 1;
   activeSessionId = crypto.randomUUID();
   localStorage.setItem("react-agent-session", activeSessionId);
   conversationTitle.textContent = "新会话";
   resetMessages();
   resetTurnUsage();
   updateUsage(emptyUsage, "session");
+  await loadPermissions(activeSessionId, viewSequence);
   await loadSessions();
   input.focus();
 }
@@ -308,6 +505,8 @@ form.addEventListener("submit", async (event) => {
   const message = input.value.trim();
   if (!message || controller) return;
 
+  const requestSessionId = activeSessionId;
+  const requestId = ++requestSequence;
   appendMessage("user", message);
   streamingAssistant = null;
   if (conversationTitle.textContent === "新会话") {
@@ -324,7 +523,11 @@ form.addEventListener("submit", async (event) => {
     const response = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: activeSessionId, message }),
+      body: JSON.stringify({
+        session_id: requestSessionId,
+        message,
+        permission_mode: permissionMode,
+      }),
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`Request failed: ${response.status}`);
@@ -335,9 +538,24 @@ form.addEventListener("submit", async (event) => {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     const handleEvent = async (eventData) => {
-      if (!eventData || eventData.type === "connected") return;
+      if (!eventData) return;
+      if (!isCurrentRequest(requestId, requestSessionId)) return;
+      const eventSessionId = eventData.data?.session_id;
+      if (eventSessionId && eventSessionId !== requestSessionId) return;
+      if (eventData.type === "connected") {
+        if (eventData.data?.permission_mode) {
+          permissionMode = eventData.data.permission_mode;
+          updatePermissionControl();
+        }
+        return;
+      }
       if (eventData.type === "tool_started") appendTool(eventData.data);
       if (eventData.type === "tool_finished") appendTool(eventData.data, true);
+      if (eventData.type === "plan_created") appendPlan(eventData.data);
+      if (eventData.type === "approval_required") {
+        appendApproval(eventData.data, requestSessionId);
+      }
+      if (eventData.type === "approval_resolved") resolveApproval(eventData.data);
       if (eventData.type === "assistant_delta") {
         appendAssistantDelta(eventData.data.content || "");
       }
@@ -363,7 +581,9 @@ form.addEventListener("submit", async (event) => {
       if (eventData.type === "done") {
         updateUsage(eventData.data.usage, "turn");
         updateUsage(eventData.data.session_usage, "session");
-        await loadSessions();
+        if (isCurrentRequest(requestId, requestSessionId)) {
+          await loadSessions();
+        }
       }
       if (eventData.type === "error") {
         appendMessage("assistant", `错误：${eventData.data.message}`);
@@ -382,26 +602,42 @@ form.addEventListener("submit", async (event) => {
     }
     await sseParser.finish();
   } catch (error) {
-    if (error.name !== "AbortError") appendMessage("assistant", `请求失败：${error.message}`);
+    if (
+      error.name !== "AbortError" &&
+      isCurrentRequest(requestId, requestSessionId)
+    ) {
+      appendMessage("assistant", `请求失败：${error.message}`);
+    }
   } finally {
-    streamingAssistant = null;
-    controller = null;
-    sendButton.disabled = false;
-    stopButton.hidden = true;
-    input.focus();
+    if (isCurrentRequest(requestId, requestSessionId)) {
+      streamingAssistant = null;
+      controller = null;
+      sendButton.disabled = false;
+      stopButton.hidden = true;
+      input.focus();
+    }
   }
 });
 
-stopButton.addEventListener("click", () => controller?.abort());
+stopButton.addEventListener("click", () => {
+  if (!controller) return;
+  invalidateActiveRequest();
+  input.focus();
+});
 
 clearButton.addEventListener("click", async () => {
-  controller?.abort();
-  await fetch(`/api/sessions/${encodeURIComponent(activeSessionId)}`, { method: "DELETE" });
+  invalidateActiveRequest();
+  viewSequence += 1;
+  const sessionIdToClear = activeSessionId;
+  await fetch(`/api/sessions/${encodeURIComponent(sessionIdToClear)}`, {
+    method: "DELETE",
+  });
   conversationTitle.textContent = "新会话";
   resetMessages();
   resetTurnUsage();
   updateUsage(emptyUsage, "session");
   await loadSessions();
+  await loadPermissions(activeSessionId, viewSequence);
 });
 
 // “使用 Agent”只聚焦编辑框，不新建会话，也不覆盖已输入的内容。
@@ -409,6 +645,28 @@ document.querySelector("#use-agent").addEventListener("click", () => input.focus
 sessionToggle.addEventListener("click", () => {
   const expanded = sessionToggle.getAttribute("aria-expanded") === "true";
   sessionToggle.setAttribute("aria-expanded", String(!expanded));
+});
+
+permissionButton.addEventListener("click", () => {
+  permissionMenu.hidden = !permissionMenu.hidden;
+  updatePermissionControl();
+});
+
+permissionMenu.querySelectorAll("[data-permission-mode]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    try {
+      await changePermissionMode(button.dataset.permissionMode);
+    } catch (error) {
+      appendMessage("assistant", `权限切换失败：${error.message}`);
+    }
+  });
+});
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".permission-control")) {
+    permissionMenu.hidden = true;
+    updatePermissionControl();
+  }
 });
 
 newSessionButton.addEventListener("click", createSession);
@@ -436,6 +694,8 @@ async function initialize() {
   try {
     await loadSessions();
     await loadHistory();
+    await loadPermissions();
+    updatePermissionControl();
   } catch (error) {
     appendMessage("assistant", `加载会话失败：${error.message}`);
   }

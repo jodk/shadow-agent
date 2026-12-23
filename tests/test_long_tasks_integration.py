@@ -17,7 +17,7 @@ import pytest
 
 from react_agent.api import create_app
 from react_agent.config import AppConfig, load_config
-from react_agent.factory import build_agent
+from react_agent.factory import assemble_runtime
 from react_agent.long_tasks import mcp_client, nominator
 from react_agent.long_tasks.conn_ctx import build_conn_ctx
 from react_agent.long_tasks.context import task_scope
@@ -29,6 +29,7 @@ from react_agent.memory import SQLiteMemory
 from react_agent.tools.base import Tool, ToolRegistry, ToolResult
 from react_agent.tools.mcp import MCPToolProvider, _extract_env_refs, _to_plain
 from react_agent.config import MCPServerConfig
+from runtime_helpers import runtime_for_stream
 
 
 def _declaration(**overrides):
@@ -370,7 +371,10 @@ async def test_factory_wires_long_task_components_and_respects_toggle():
         base = Path(tmp)
         config = AppConfig.model_validate(
             {
-                "model": {"base_url": "http://x", "api_key": "k", "model": "m"},
+                "models": {"active": "default", "presets": [{
+                    "id": "default", "name": "默认模型",
+                    "base_url": "http://x", "api_key": "k", "model": "m",
+                }]},
                 "agent": {"vector_enabled": False},
                 "tools": {"rest": {"files": []}, "mcp_servers": []},
                 "skills": {"directories": []},
@@ -381,7 +385,7 @@ async def test_factory_wires_long_task_components_and_respects_toggle():
                 },
             }
         )
-        built = await build_agent(config, base)
+        built = await assemble_runtime(config, base)
         assert built.task_store is not None
         assert built.task_manager is not None
         assert built.wakeup_adapter is not None
@@ -392,14 +396,17 @@ async def test_factory_wires_long_task_components_and_respects_toggle():
 
         disabled = AppConfig.model_validate(
             {
-                "model": {"base_url": "http://x", "api_key": "k", "model": "m"},
+                "models": {"active": "default", "presets": [{
+                    "id": "default", "name": "默认模型",
+                    "base_url": "http://x", "api_key": "k", "model": "m",
+                }]},
                 "agent": {"vector_enabled": False},
                 "tools": {"rest": {"files": []}, "mcp_servers": []},
                 "skills": {"directories": []},
                 "long_tasks": {"enabled": False, "db_path": "./data/disabled.db"},
             }
         )
-        built_disabled = await build_agent(disabled, base)
+        built_disabled = await assemble_runtime(disabled, base)
         assert built_disabled.task_store is None
         assert built_disabled.task_manager is None
         assert built_disabled.wakeup_adapter is None
@@ -436,7 +443,10 @@ PLUGIN = Plugin(
     )
     config = AppConfig.model_validate(
         {
-            "model": {"base_url": "http://x", "api_key": "k", "model": "m"},
+            "models": {"active": "default", "presets": [{
+                "id": "default", "name": "默认模型",
+                "base_url": "http://x", "api_key": "k", "model": "m",
+            }]},
             "agent": {"vector_enabled": False},
             "tools": {"rest": {"files": []}, "mcp_servers": []},
             "skills": {"directories": []},
@@ -448,11 +458,11 @@ PLUGIN = Plugin(
         }
     )
 
-    built = await build_agent(config, tmp_path)
+    built = await assemble_runtime(config, tmp_path)
     try:
         assert built.plugin_registry is not None
         assert built.plugin_registry.get("company-defaults") is not None
-        assert built.agent.tools.get("company_tool") is not None
+        assert built.engine.tools.get("company_tool") is not None
         assert "必须使用中文注释。" in await built.prompt_composer.acompose(
             config.agent.system_prompt
         )
@@ -490,6 +500,7 @@ async def test_api_tasks_routes_and_chat_task_scope():
                 messages,
                 additional_instructions="",
                 allowed_tool_names=None,
+                **kwargs,
             ):
                 async def run():
                     result = await self.tools.execute(
@@ -508,7 +519,10 @@ async def test_api_tasks_routes_and_chat_task_scope():
                     yield event
 
         agent = FakeAgent()
-        app = create_app(agent=agent)
+        memory = SQLiteMemory(Path(tmp) / "memory.db")
+        app = create_app(
+            runtime=runtime_for_stream(agent.stream, registry, memory),
+        )
         app.state.task_manager = manager
         app.state.task_store = store
         transport = httpx.ASGITransport(app=app)
@@ -532,7 +546,6 @@ async def test_api_tasks_routes_and_chat_task_scope():
             )
             assert response.status_code == 200
             assert "已提交" in response.text
-
             response = await client.get(
                 "/api/tasks", params={"conversation_id": "conv-api"}
             )
@@ -561,6 +574,7 @@ async def test_api_tasks_routes_and_chat_task_scope():
             assert response.json()["terminal"] is True
             assert response.json()["terminalState"] == "CANCELED"
 
+        await memory.close()
         await manager.shutdown()
         store.close()
 
@@ -572,10 +586,14 @@ async def test_api_production_lifespan_restores_tasks_and_injects_memory():
         config_path.write_text(
             "\n".join(
                 [
-                    "model:",
-                    "  base_url: http://x",
-                    "  api_key: k",
-                    "  model: m",
+                    "models:",
+                    "  active: default",
+                    "  presets:",
+                    "    - id: default",
+                    "      name: 默认模型",
+                    "      base_url: http://x",
+                    "      api_key: k",
+                    "      model: m",
                     "agent:",
                     "  vector_enabled: false",
                     "  memory_db: ./data/memory.db",

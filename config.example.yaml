@@ -1,29 +1,15 @@
-# 兼容旧版单模型。管理台首次保存时转为 models，预设 id 为 default。
-model:
-  base_url: "https://api.openai.com/v1"
-  # 仅供离线启动和健康检查。聊天前改为 api_key: "${OPENAI_API_KEY}" 并设置环境变量。
-  api_key: "replace-with-your-api-key"
-  model: "gpt-4.1-mini"
-  temperature: 0.2
-  timeout_seconds: 60
-
-# 多模型示例。用下面的 models 替换上面的 model，若两者并存则以 models 为准。
-# active 按唯一 id 选择预设。请在启动服务的终端注入实际密钥。
-# models:
-#   active: fast
-#   presets:
-#     - id: fast
-#       name: 快速
-#       base_url: "https://model.example/v1"
-#       model: "fast-model"
-#       api_key: "${FAST_MODEL_KEY}"
-#       temperature: 0.2
-#       timeout_seconds: 60
-#     - id: detailed
-#       name: 详细
-#       base_url: "https://model.example/v1"
-#       model: "detailed-model"
-#       api_key: "${DETAILED_MODEL_KEY}"
+# 当前生效的模型预设。请在启动服务的终端注入实际密钥。
+models:
+  active: default
+  presets:
+    - id: default
+      name: 默认模型
+      base_url: "https://api.openai.com/v1"
+      # 仅供离线启动和健康检查。聊天前改为 api_key: "${OPENAI_API_KEY}" 并设置环境变量。
+      api_key: "replace-with-your-api-key"
+      model: "gpt-4.1-mini"
+      temperature: 0.2
+      timeout_seconds: 60
 
 admin:
   # 管理员可导入插件并启动本地进程，只允许可信用户在本机使用。
@@ -44,9 +30,12 @@ agent:
   system_prompt: |
     你是一名乐于助人的助手。工具能提供更可靠的答案时，请调用工具核实。
     请清晰说明最终结果。
+  # 模式会根据每轮用户问题的意图自动选择。
   max_steps: 10
+  max_plan_steps: 6
   # SQLite 保存全部原始消息；相对路径相对于 config.yaml 所在目录。
   memory_db: "./data/memory.db"
+  checkpoint_db: "./data/agent_checkpoints.db"
   # 每次请求原样保留的最近消息数量。
   recent_messages: 8
   # 通过 SQLite FTS5/BM25 召回的旧消息数量。
@@ -70,6 +59,8 @@ agent:
   always_tools: []
   capability_keyword_limit: 10
   capability_vector_limit: 10
+  capability_vector_min_score: 0.45
+  capability_vector_score_gap: 0.10
   capability_skill_limit: 3
   capability_tool_limit: 8
   capability_rrf_k: 60
@@ -100,7 +91,6 @@ tools:
   #     scope: ["job:submit", "job:read"]
   #     auth_mode: "carryover"
   #     namespace_tools: true
-  #     expose_legacy_names: true
   #     reconnect: true
   #     reconnect_attempts: 3
   #     reconnect_base_delay_seconds: 0.5

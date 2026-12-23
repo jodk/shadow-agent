@@ -97,7 +97,7 @@ class ChatModel(Protocol):
     """模型接口协议。
 
     ``Protocol`` 类似 Java/TypeScript 的接口。任何对象只要实现同样的 ``complete``
-    方法，就可以传给 ReActAgent。测试中的 ScriptedModel 就利用了这一点。
+    方法，就可以传给 AgentEngine。测试中的 ScriptedModel 就利用了这一点。
     """
 
     # Protocol 用结构描述接口，而不是要求继承某个基类。

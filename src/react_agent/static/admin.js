@@ -20,6 +20,7 @@
   const TASKS = "/api/admin/tasks";
   const PLUGIN_GUIDE = "/static/plugin-guide.html";
   const MAX_SKILL_BYTES = 256 * 1024;
+  const MAX_SKILL_ARCHIVE_BYTES = 1_500_000;
   const uploadedSkills = new WeakSet();
   const transportNames = {
     streamable_http: "Streamable HTTP", http: "HTTP", sse: "SSE", stdio: "本机进程 · stdio",
@@ -582,15 +583,36 @@
   async function uploadSkill(file) {
     const target = draft;
     const data = await request(async () => {
-      if (file.webkitRelativePath || !/^.+\.md$/i.test(file.name)) {
-        throw {info: "请选择单个 .md 文件，不支持目录或其他格式。"};
+      const archive = /\.zip$/i.test(file.name);
+      if (file.webkitRelativePath || !/^.+\.(md|zip)$/i.test(file.name)) {
+        throw {info: "请选择单个 .md 文件或 ZIP 技能包，不支持目录或其他格式。"};
       }
-      if (file.size > MAX_SKILL_BYTES) throw {info: "技能文件不能超过 256 KiB（含文件头）。"};
+      const limit = archive ? MAX_SKILL_ARCHIVE_BYTES : MAX_SKILL_BYTES;
+      if (file.size > limit) {
+        throw {
+          info: archive
+            ? "技能 ZIP 包不能超过 1.5 MiB。"
+            : "技能文件不能超过 256 KiB（含文件头）。",
+        };
+      }
       let bytes;
       try {
         bytes = await file.arrayBuffer();
       } catch {
         throw {info: "无法读取文件，请检查文件和访问权限后重试。"};
+      }
+      if (archive) {
+        // ZIP 是二进制内容，使用 base64 保持现有 JSON 预览接口和鉴权边界。
+        let binary = "";
+        const view = new Uint8Array(bytes);
+        const chunkSize = 0x8000;
+        for (let offset = 0; offset < view.length; offset += chunkSize) {
+          binary += String.fromCharCode(...view.subarray(offset, offset + chunkSize));
+        }
+        return api("/api/admin/skills/preview", "POST", {
+          filename: file.name,
+          content_base64: btoa(binary),
+        });
       }
       let content;
       try {
@@ -611,17 +633,21 @@
     const {inline, directories} = draft.skills;
     const picker = el("input");
     picker.type = "file";
-    picker.accept = ".md";
+    picker.accept = ".md,.zip";
     picker.hidden = true;
     picker.onchange = () => {
       const files = Array.from(picker.files);
       picker.value = "";
       if (!files.length) return;
-      if (files.length !== 1) return notice("每次只能上传一个 .md 文件。", true);
+      if (files.length !== 1) return notice("每次只能上传一个 .md 文件或 ZIP 技能包。", true);
       uploadSkill(files[0]);
     };
     const upload = button("上传技能", () => picker.click(), "skill-upload", "send");
-    const help = el("span", "", "单个 UTF-8 .md 文件（最多 256 KiB）将发送至本机预览，确认应用后才生效。");
+    const help = el(
+      "span",
+      "",
+      "支持单个 UTF-8 .md 文件（最多 256 KiB）或包含一个 .md 技能文件的 ZIP 包（最多 1.5 MiB），将发送至本机预览，确认应用后才生效。",
+    );
     help.id = "skill-upload-help";
     upload.setAttribute("aria-describedby", help.id);
     heading("技能 · Skill", help, picker, upload, add("新增技能", () => {

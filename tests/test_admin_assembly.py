@@ -12,7 +12,7 @@ import yaml
 
 from react_agent import cli
 from react_agent.config import AppConfig, InlineSkillConfig, MCPServerConfig, check_deployment
-from react_agent.factory import build_agent
+from react_agent.factory import assemble_runtime
 from react_agent.harness import Plugin, PromptSection
 from react_agent.skills import SkillLoader
 from react_agent.tools.mcp import MCPToolProvider, mcp_http_client_factory
@@ -20,9 +20,18 @@ from react_agent.tools.mcp import MCPToolProvider, mcp_http_client_factory
 
 @pytest.fixture
 def settings() -> dict:
-    """以未配置管理段的单模型 YAML 为起点，关闭向量下载和长任务。"""
+    """以新模型预设 YAML 为起点，关闭向量下载和长任务。"""
     return {
-        "model": {"model": "legacy", "base_url": "https://model.test/v1", "api_key": "test"},
+        "models": {
+            "active": "default",
+            "presets": [{
+                "id": "default",
+                "name": "默认模型",
+                "model": "default-model",
+                "base_url": "https://model.test/v1",
+                "api_key": "test",
+            }],
+        },
         "agent": {"vector_enabled": False, "system_prompt": "基础"},
         "long_tasks": {"enabled": False},
     }
@@ -30,18 +39,17 @@ def settings() -> dict:
 
 async def test_model_projection_and_prompt_order(settings, tmp_path, monkeypatch):
     path = tmp_path / "agent.yaml"
-    legacy = AppConfig.model_validate(settings)
-    assert legacy.admin.enabled and legacy.admin.token_path(path) == tmp_path / "data/admin-token"
-    assert legacy.models.active == legacy.models.selected.id == "default"
-    assert legacy.models.selected.model == legacy.model.model == "legacy"
-    assert "models" not in settings
+    config = AppConfig.model_validate(settings)
+    assert config.admin.enabled and config.admin.token_path(path) == tmp_path / "data/admin-token"
+    assert config.models.active == config.models.selected.id == "default"
+    assert config.models.selected.model == config.model.model == "default-model"
 
     monkeypatch.delenv("UNUSED_T01_KEY", raising=False)
     monkeypatch.setenv("CURRENT_T01_KEY", "test-current-secret")
-    settings["model"]["api_key"] = "${UNUSED_T01_KEY}"
     settings["models"] = {"active": "fast", "presets": [
-        {**settings["model"], "id": "backup"},
-        {**settings["model"], "id": "fast", "model": "new", "api_key": "${CURRENT_T01_KEY}"},
+        {**settings["models"]["presets"][0], "id": "backup", "api_key": "${UNUSED_T01_KEY}"},
+        {**settings["models"]["presets"][0], "id": "fast", "model": "new",
+         "api_key": "${CURRENT_T01_KEY}"},
     ]}
     # 同序分段故意逆序写入，验证管理台的 (order, name) 预览规则。
     settings["harness"] = {"prompt_sections": [
@@ -54,10 +62,10 @@ async def test_model_projection_and_prompt_order(settings, tmp_path, monkeypatch
     assert config.models.selected.api_key == "${CURRENT_T01_KEY}"
     assert config.models.presets[0].api_key == "${UNUSED_T01_KEY}"
     assert "test-current-secret" not in repr(config)
-    built = await build_agent(config, tmp_path)
+    built = await assemble_runtime(config, tmp_path)
     try:
-        assert built.agent.model.config.model == "new"
-        assert built.agent.model.config.api_key == "test-current-secret"
+        assert built.engine.model.config.model == "new"
+        assert built.engine.model.config.api_key == "test-current-secret"
         expected = "基础\n\n开头\n\n中间\n\n最后"
         assert built.prompt_composer.compose(config.agent.system_prompt) == expected
         assert await built.prompt_composer.acompose(config.agent.system_prompt) == expected
@@ -69,9 +77,9 @@ async def test_model_projection_and_prompt_order(settings, tmp_path, monkeypatch
     ("missing", ["a"], {}), ("a", ["a", "a"], {}), ("a", [], {}),
     ("a", ["a"], {"temperature": float("nan")}), ("a", ["a"], {"timeout_seconds": 0}),
 ])
-def test_invalid_presets_never_fall_back_to_legacy(settings, active, ids, extra):
+def test_invalid_presets_are_rejected(settings, active, ids, extra):
     settings["models"] = {"active": active, "presets": [
-        {**settings["model"], **extra, "id": name} for name in ids
+        {**settings["models"]["presets"][0], **extra, "id": name} for name in ids
     ]}
     with pytest.raises(ValueError):
         AppConfig.model_validate(settings)
@@ -85,7 +93,7 @@ async def test_inline_skills_are_plain_text_and_obey_routing(settings, tmp_path)
         {"name": "off", "body": "停用", "enabled": False},
     ]}
     config = AppConfig.model_validate(settings)
-    built = await build_agent(config, tmp_path)
+    built = await assemble_runtime(config, tmp_path)
     try:
         assert [s.name for s in built.skills] == ["brief", "hidden"]
         skill = built.skills[0]
@@ -130,18 +138,18 @@ async def test_disabled_modules_and_candidate_isolation(settings, tmp_path, monk
     }
     settings["harness"] = harness
     async with AsyncExitStack() as stack:
-        current = await build_agent(AppConfig.model_validate(settings), tmp_path)
+        current = await assemble_runtime(AppConfig.model_validate(settings), tmp_path)
         stack.push_async_callback(current.close)
         assert current.prompt_composer.compose() == "旧分段\n\n第二段\n\n问候" and not current.providers
         harness["enabled_plugins"] = ["another"]
-        candidate = await build_agent(AppConfig.model_validate(settings), tmp_path)
+        candidate = await assemble_runtime(AppConfig.model_validate(settings), tmp_path)
         stack.push_async_callback(candidate.close)
         assert not candidate.plugin_registry.list()
         assert candidate.prompt_composer.compose() == "旧分段\n\n第二段"
         assert module.PLUGIN.enabled and current.plugin_registry.get("welcome").enabled
         harness.update(disabled_modules=modules, enabled_plugins=[])
         config = AppConfig.model_validate(settings)
-        disabled = await build_agent(config, tmp_path)
+        disabled = await assemble_runtime(config, tmp_path)
         stack.push_async_callback(disabled.close)
         assert config.harness.plugin_modules == modules and not disabled.plugin_registry.names()
         harness["disabled_modules"] = ["unknown"]
@@ -156,7 +164,7 @@ async def test_disabled_mcp_skips_preflight_and_connection(settings, tmp_path, m
     settings["tools"] = {"mcp_servers": [server]}
     path = tmp_path / "agent.yaml"
     path.write_text(yaml.safe_dump(settings), encoding="utf-8")
-    built = await build_agent(check_deployment(path), tmp_path)
+    built = await assemble_runtime(check_deployment(path), tmp_path)
     try:
         assert not built.providers
         assert await MCPToolProvider(MCPServerConfig(**server)).connect() == []

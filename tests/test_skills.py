@@ -31,7 +31,7 @@ TOOLS = [current_weather]
 
     loaded = SkillLoader([tmp_path]).load()
 
-    assert "Use this skill for weather questions." in loaded.instructions
+    assert "Use this skill for weather questions." in loaded.skills[0].load_instructions()
     result = await loaded.tools[0].execute({"city": "Shanghai"})
     assert result.value == "Sunny in Shanghai"
 
@@ -44,5 +44,5 @@ def test_skill_loader_ignores_disabled_skill(tmp_path: Path):
 
     loaded = SkillLoader([tmp_path]).load()
 
-    assert loaded.instructions == ""
+    assert loaded.skills == []
     assert loaded.tools == []

@@ -22,7 +22,16 @@ from react_agent.runtime import AgentManager
 def config() -> AppConfig:
     """不用向量服务、真实凭据或外部模型。"""
     return AppConfig.model_validate({
-        "model": {"base_url": "http://example.test", "api_key": "fake", "model": "fake"},
+        "models": {
+            "active": "default",
+            "presets": [{
+                "id": "default",
+                "name": "默认模型",
+                "base_url": "http://example.test",
+                "api_key": "fake",
+                "model": "fake",
+            }],
+        },
         "agent": {"vector_enabled": False},
         "logging": {"file": None},
     })
@@ -90,11 +99,11 @@ async def test_memory_bound_before_restore_and_closed_once(
     tmp_path: Path, config: AppConfig, invoke: bool,
 ) -> None:
     config.long_tasks.wakeup.invoke_model = invoke
-    built = await factory.build_agent(config, tmp_path)
+    built = await factory.assemble_runtime(config, tmp_path)
     runtime = built.runtime
     assert runtime is not None
     assert built.wakeup_adapter.memory is runtime.memory is built.memory
-    assert built.wakeup_adapter.model is (built.agent.model if invoke else None)
+    assert built.wakeup_adapter.model is (built.engine.model if invoke else None)
     built.memory.close = AsyncMock(wraps=built.memory.close)
 
     # 让恢复实际挂起，覆盖其他 start 在第一次 restore 完成之前到达的情况。
@@ -127,7 +136,7 @@ async def test_runtime_drain_and_context(tmp_path: Path, config: AppConfig) -> N
         assert current_task_context()["conversation_id"] == "c"
         yield AgentEvent("assistant_completed", {"content": current_request_context()["request_id"]})
 
-    runtime.agent.stream = stream
+    runtime.built.engine.stream = stream
     running = asyncio.create_task(runtime.run([], context={"conversation_id": "c", "request_id": "r"}))
     await entered.wait()
     stopping = asyncio.create_task(runtime.stop())
@@ -158,7 +167,7 @@ async def test_factory_rolls_back_late_failure(
         monkeypatch.setattr(factory, name, Mock(return_value=value))
     monkeypatch.setattr(factory, "CapabilityCatalog", Mock(side_effect=ValueError("catalog")))
     with pytest.raises(ValueError, match="catalog"):
-        await factory.build_agent(config, tmp_path)
+        await factory.assemble_runtime(config, tmp_path)
     manager.shutdown.assert_awaited_once()
     provider.close.assert_awaited_once()
     store.close.assert_called_once()

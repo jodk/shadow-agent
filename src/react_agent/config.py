@@ -11,7 +11,6 @@ import stat
 from tempfile import NamedTemporaryFile
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit
-
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -30,12 +29,12 @@ class _ModelSettings(BaseModel):
 
 
 class ModelConfig(_ModelSettings):
-    """旧客户端继续读取这个对象，密钥在构造时解析一次。"""
+    """当前生效模型的运行时配置，密钥在构造时解析一次。"""
 
     @field_validator("api_key")
     @classmethod
     def resolve_api_key(cls, value: str) -> str:
-        """只解析整字段引用，旧明文和含占位符片段的密钥保持原样。"""
+        """只解析完整的环境变量引用，明文值保持原样。"""
         match = ENV_REFERENCE.fullmatch(value)
         if not match:
             return value
@@ -54,7 +53,7 @@ class ModelPreset(_ModelSettings):
 
 
 class ModelsConfig(BaseModel):
-    """预设 id 必须唯一，选中项不存在时拒绝应用，避免误用旧模型的凭据。"""
+    """模型预设集合，选中项必须唯一且存在。"""
 
     active: str
     presets: List[ModelPreset] = Field(min_length=1)
@@ -73,6 +72,11 @@ class ModelsConfig(BaseModel):
     def selected(self) -> ModelPreset:
         """返回已校验的当前预设。"""
         return next(item for item in self.presets if item.id == self.active)
+
+    @property
+    def selected_config(self) -> ModelConfig:
+        """返回已解析环境变量的当前模型配置。"""
+        return ModelConfig.model_validate(self.selected.model_dump())
 
 
 class AdminConfig(BaseModel):
@@ -146,13 +150,18 @@ class AgentConfig(BaseModel):
 
     system_prompt: str = "You are a helpful assistant."
     max_steps: int = Field(default=10, ge=1)
+    # 模式由每轮用户消息的意图决定。这里仅配置计划长度上限。
+    max_plan_steps: int = Field(default=6, ge=1, le=32)
     memory_db: str = "./data/memory.db"
+    checkpoint_db: str = "./data/agent_checkpoints.db"
     recent_messages: int = Field(default=8, ge=1)
     keyword_memory_limit: int = Field(default=5, ge=0)
     vector_memory_limit: int = Field(default=5, ge=0)
     fused_memory_limit: int = Field(default=8, ge=0)
     rrf_k: int = Field(default=60, ge=1)
-    cross_session_memory: bool = True
+    # 新会话默认只使用自己的消息。跨会话长期记忆必须显式开启，
+    # 避免历史任务污染当前问题。
+    cross_session_memory: bool = False
     vector_enabled: bool = True
     embedding_model: str = "shibing624/text2vec-base-chinese"
     # 默认固定使用 CPU。macOS Apple Silicon 虽然支持 MPS，但
@@ -164,12 +173,13 @@ class AgentConfig(BaseModel):
     always_tools: List[str] = Field(default_factory=list)
     capability_keyword_limit: int = Field(default=10, ge=0)
     capability_vector_limit: int = Field(default=10, ge=0)
+    capability_vector_min_score: float = Field(default=0.45, ge=-1, le=1)
+    capability_vector_score_gap: float = Field(default=0.10, ge=0, le=2)
     capability_skill_limit: int = Field(default=3, ge=0)
     capability_tool_limit: int = Field(default=8, ge=0)
     capability_rrf_k: int = Field(default=60, ge=1)
     capability_skill_token_budget: int = Field(default=2000, ge=0)
     capability_tool_token_budget: int = Field(default=3000, ge=0)
-
 
 class RestToolsConfig(BaseModel):
     """REST 工具文件列表。"""
@@ -206,8 +216,6 @@ class MCPServerConfig(BaseModel):
     auth_mode: str = "carryover"
     # 默认使用 mcp__server__tool 命名空间，避免多个 Server 的同名工具冲突。
     namespace_tools: bool = True
-    # 保留旧工具名作为别名时开启；关闭可强制调用方迁移到命名空间。
-    expose_legacy_names: bool = True
     # 连接失败时是否自动按指数退避重连。
     reconnect: bool = True
     reconnect_attempts: int = Field(default=3, ge=0)
@@ -250,7 +258,7 @@ class HarnessConfig(BaseModel):
     """Harness 扩展层配置。
 
     插件模块采用 Python import 路径或文件路径加载；空列表表示只使用内置
-    默认行为，便于旧配置平滑升级。
+    默认行为。
     """
 
     plugin_modules: List[str] = Field(default_factory=list)
@@ -342,7 +350,6 @@ class AppConfig(BaseModel):
     例如 YAML 的 ``agent.max_steps`` 最终对应 ``config.agent.max_steps``。
     """
 
-    model: ModelConfig
     models: ModelsConfig
     admin: AdminConfig = Field(default_factory=AdminConfig)
     agent: AgentConfig = Field(default_factory=AgentConfig)
@@ -353,23 +360,10 @@ class AppConfig(BaseModel):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     long_tasks: LongTasksConfig = Field(default_factory=LongTasksConfig)
 
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_models(cls, data: Any) -> Any:
-        """统一新旧配置的读取接口，不修改调用方传来的原始 YAML 映射。"""
-        if not isinstance(data, dict):
-            return data
-        if "models" in data:
-            models = ModelsConfig.model_validate(data["models"])
-            # 同时出现 model 和 models 时，绝不夹带旧地址、旧密钥或旧参数。
-            return {**data, "models": models, "model": models.selected.model_dump()}
-        legacy = data.get("model")
-        if isinstance(legacy, ModelConfig):
-            legacy = legacy.model_dump()
-        if not isinstance(legacy, dict):
-            return data
-        preset = {**legacy, "id": "default", "name": "默认模型"}
-        return {**data, "models": {"active": "default", "presets": [preset]}}
+    @property
+    def model(self) -> ModelConfig:
+        """返回当前生效模型，供模型客户端和运行时诊断使用。"""
+        return self.models.selected_config
 
 
 def load_config(path: Path) -> AppConfig:
@@ -437,7 +431,7 @@ def check_deployment(path: Path) -> AppConfig:
             raise ValueError(f"找不到 Skill 目录：{directory}")
 
     # 如果初次启动尚未创建 data/，只检查最近的已有父目录，不改变文件系统。
-    targets = [config.agent.memory_db]
+    targets = [config.agent.memory_db, config.agent.checkpoint_db]
     if config.long_tasks.enabled:
         targets.append(config.long_tasks.db_path)
     if config.logging.file:
@@ -455,6 +449,20 @@ def check_deployment(path: Path) -> AppConfig:
             read_admin_token(token)
         else:
             targets.append(config.admin.token_file)
+    storage_paths = [
+        (base / target).resolve()
+        for target in (
+            config.agent.memory_db,
+            config.agent.checkpoint_db,
+            *(
+                [config.long_tasks.db_path]
+                if config.long_tasks.enabled
+                else []
+            ),
+        )
+    ]
+    if len(storage_paths) != len(set(storage_paths)):
+        raise ValueError("memory_db、checkpoint_db 和 long_tasks.db_path 必须使用不同文件")
     for target in targets:
         file = base / target
         if file.exists() and (not file.is_file() or not os.access(file, os.W_OK)):

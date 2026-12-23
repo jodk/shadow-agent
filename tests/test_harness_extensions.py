@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from react_agent.agent import ReActAgent
+from react_agent.agent import AgentEngine
 from react_agent.config import AgentConfig
 from react_agent.harness import (
     HookManager, Plugin, PluginRegistry, PromptComposer, PromptSection, ToolMiddleware, ToolPipeline,
@@ -18,6 +18,7 @@ from react_agent.request_context import current_request_context, request_scope
 from react_agent.runtime.capabilities import CapabilityCatalog, CapabilityRouter
 from react_agent.skills import SkillLoader
 from react_agent.tools import Tool, ToolRegistry
+from react_agent.runtime.capabilities import CapabilityHit
 
 
 @pytest.mark.asyncio
@@ -96,7 +97,7 @@ async def test_concurrent_prompt_hooks_and_middleware_share_only_their_own_conte
                 response = AssistantMessage("", [ToolCall("id", "echo", {"value": 0})])
             yield ModelStreamEvent(response=ModelResponse(response))
 
-    agent = ReActAgent(Model(), registry, prompt_composer=prompt, hooks=hooks)
+    agent = AgentEngine(Model(), registry, prompt_composer=prompt, hooks=hooks)
 
     async def run(user):
         variables = {"color": user, "count": 0, "tool_count": 99}
@@ -138,7 +139,7 @@ async def test_stream_hook_and_model_finish_before_agent_exits(fail):
                 finished.append("model")
 
     hooks.on("llm/stream", hook)
-    agent = ReActAgent(Model(), hooks=hooks)
+    agent = AgentEngine(Model(), hooks=hooks)
     if fail:
         with pytest.raises(RuntimeError, match="流监听失败"):
             await agent.run([])
@@ -246,4 +247,111 @@ async def test_skill_metadata_scan_stops_at_header_and_respects_invocation_rules
     result = await router.route("/report")
     assert result.tool_names == ["finance"] and result.skill_names == ["report"]
     assert "正文内容" in result.skill_instructions and "metadata" not in result.skill_instructions
-    assert loaded.instructions == "正文内容"
+    assert skill.load_instructions() == "正文内容"
+
+
+@pytest.mark.asyncio
+async def test_capability_router_does_not_treat_unrelated_vector_top_k_as_a_match(
+    tmp_path,
+):
+    """向量库必须通过相关性门槛，不能把 top-k 全部暴露给模型。"""
+    loaded = SkillLoader([Path("examples/skills")]).load()
+    registry = ToolRegistry(loaded.tools)
+    catalog = CapabilityCatalog(tmp_path / "catalog.sqlite", loaded.skills, registry)
+
+    def keyword_search(query: str, limit: int):
+        return []
+
+    async def vector_search(query: str, limit: int):
+        return [
+            CapabilityHit(
+                message_id=1,
+                capability_id="skill:calculator",
+                score=0.394,
+                source="capability_vector",
+            ),
+            CapabilityHit(
+                message_id=2,
+                capability_id="tool:add_numbers",
+                score=0.329,
+                source="capability_vector",
+            ),
+        ]
+
+    catalog.search_keyword = keyword_search
+    catalog.search_vector = vector_search
+    router = CapabilityRouter(
+        catalog,
+        registry,
+        AgentConfig(
+            vector_enabled=True,
+            capability_vector_min_score=0.45,
+            capability_vector_score_gap=0.10,
+        ),
+    )
+
+    result = await router.route("出行规划")
+
+    assert result.skill_names == []
+    assert result.tool_names == []
+
+
+@pytest.mark.asyncio
+async def test_capability_router_keeps_relevant_skill_tools_after_vector_filter(
+    tmp_path,
+):
+    """相关 Skill 命中后仍可展开其工具，避免只剩 Skill 文档而无法执行。"""
+    loaded = SkillLoader([Path("examples/skills")]).load()
+    registry = ToolRegistry(loaded.tools)
+    catalog = CapabilityCatalog(tmp_path / "catalog.sqlite", loaded.skills, registry)
+
+    catalog.search_keyword = lambda query, limit: []
+
+    async def vector_search(query: str, limit: int):
+        return [
+            CapabilityHit(
+                message_id=1,
+                capability_id="skill:calculator",
+                score=0.606,
+                source="capability_vector",
+            ),
+            CapabilityHit(
+                message_id=2,
+                capability_id="tool:add_numbers",
+                score=0.438,
+                source="capability_vector",
+            ),
+        ]
+
+    catalog.search_vector = vector_search
+    router = CapabilityRouter(
+        catalog,
+        registry,
+        AgentConfig(
+            vector_enabled=True,
+            capability_vector_min_score=0.45,
+            capability_vector_score_gap=0.10,
+        ),
+    )
+
+    result = await router.route("计算两个数")
+
+    assert result.skill_names == ["calculator"]
+    assert result.tool_names == ["add_numbers", "multiply_numbers"]
+
+
+def test_capability_keyword_search_does_not_match_an_unrelated_single_chinese_character(
+    tmp_path,
+):
+    """中文检索不应因共享一个汉字就命中无关工具。"""
+    tool = Tool(
+        "calculator",
+        "执行精确的数学运算",
+        {},
+        lambda arguments: 0,
+        keywords=["数学", "加法"],
+    )
+    registry = ToolRegistry([tool])
+    catalog = CapabilityCatalog(tmp_path / "catalog.sqlite", [], registry)
+
+    assert catalog.search_keyword("出行规划", 10) == []

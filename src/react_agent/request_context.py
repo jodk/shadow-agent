@@ -17,15 +17,16 @@ class _Request:
     # 图内各节点可能分属不同 asyncio 任务，但继承同一份请求私有的授权集合。
     # 工具权限独立于用户可提交的字典，不能通过构造同名字段获得。
     grants: set[tuple[ToolRegistry, Tool]] | None = field(default_factory=set)
+    event_emitter: Any = None
 
 
 _request: ContextVar[_Request | None] = ContextVar("react_agent_request", default=None)
 
 
 @contextmanager
-def request_scope(context: dict[str, Any]) -> Iterator[None]:
+def request_scope(context: dict[str, Any], *, event_emitter: Any = None) -> Iterator[None]:
     """为当前执行链绑定请求，嵌套调用、异常和取消时均恢复外层上下文。"""
-    request = _Request(deepcopy(context))
+    request = _Request(deepcopy(context), event_emitter=event_emitter)
     token = _request.set(request)
     try:
         yield
@@ -46,3 +47,10 @@ def _tool_grants() -> set[tuple[ToolRegistry, Tool]] | None:
     """仅供注册表在当前请求内核对和记录已加载的工具对象。"""
     request = _request.get()
     return request.grants if request else None
+
+
+def current_event_emitter() -> Any:
+    """返回当前 Agent 图的事件桥，供工具层发出审批事件。"""
+
+    request = _request.get()
+    return request.event_emitter if request else None

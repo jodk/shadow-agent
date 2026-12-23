@@ -183,7 +183,6 @@ class RuntimeSlot:
             version.sync_task = asyncio.create_task(built.capability_catalog.synchronize_vectors())
         state = self.state
         state.runtime = runtime
-        state.agent = runtime.agent
         state.mcp_providers = built.providers
         state.capability_router = built.capability_router
         state.memory = runtime.memory

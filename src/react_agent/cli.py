@@ -14,7 +14,7 @@ from uuid import uuid4
 import uvicorn
 
 from .config import load_config
-from .factory import build_agent
+from .factory import build_runtime
 from .logging_config import configure_logging
 from .long_tasks.payload import public_payload
 from .runtime import AgentManager, RuntimeContext
@@ -83,14 +83,14 @@ async def _tools(config_path: Path) -> None:
     # 会话和能力目录；不打开长任务库，也不执行 start/restore。
     config.long_tasks.enabled = False
     with TemporaryDirectory(prefix="react-tools-") as directory:
-        built = await build_agent(
+        runtime = await build_runtime(
             config, config_path.resolve().parent, memory_path=Path(directory) / "memory.db",
         )
         try:
-            for item in built.agent.tools.list():
+            for item in runtime.registry.list_tools():
                 print(f"{item.name}: {item.description}")
         finally:
-            await built.close()
+            await runtime.stop()
             logger.info("cli_tools_stopped")
 
 

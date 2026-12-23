@@ -106,10 +106,15 @@ def _body(task: dict, action: str, **overrides) -> dict:
 def _config(*, url: str = "https://jobs.example/mcp", prompt: str = "旧提示词"):
     return AppConfig.model_validate(
         {
-            "model": {
-                "base_url": "https://model.example/v1",
-                "api_key": "test-key",
-                "model": "demo",
+            "models": {
+                "active": "default",
+                "presets": [{
+                    "id": "default",
+                    "name": "默认模型",
+                    "base_url": "https://model.example/v1",
+                    "api_key": "test-key",
+                    "model": "demo",
+                }],
             },
             "agent": {"system_prompt": prompt, "vector_enabled": False},
             "tools": {

@@ -4,10 +4,9 @@ from inspect import Parameter, iscoroutinefunction, signature
 from typing import get_type_hints
 
 import react_agent
-from react_agent.agent import ReActAgent, StreamingAgent
 from react_agent.api import create_app
 from react_agent.config import AppConfig, load_config
-from react_agent.factory import BuiltAgent, build_agent, build_runtime
+from react_agent.factory import RuntimeAssembly, assemble_runtime, build_runtime
 from react_agent.harness import Plugin, PromptSection
 from react_agent.memory import MemoryHit, SQLiteMemory, reciprocal_rank_fusion
 from react_agent.runtime import AgentDefinition, AgentManager, AgentRuntime, RuntimeContext
@@ -16,13 +15,13 @@ from react_agent.tools import Tool, tool
 
 def test_root_exports_and_entry_points():
     exports = [AgentDefinition, AgentManager, AgentRuntime, AppConfig,
-               ReActAgent, RuntimeContext, load_config]
+               RuntimeContext, load_config]
     assert react_agent.__all__ == [obj.__name__ for obj in exports]
     assert all(getattr(react_agent, obj.__name__) is obj for obj in exports)
-    assert get_type_hints(create_app)["agent"] == StreamingAgent | None
-    assert get_type_hints(BuiltAgent)["memory"] == SQLiteMemory | None
+    assert get_type_hints(create_app)["runtime"] == AgentRuntime | None
+    assert get_type_hints(RuntimeAssembly)["memory"] == SQLiteMemory | None
 
-    for build, result in ((build_agent, BuiltAgent), (build_runtime, AgentRuntime)):
+    for build, result in ((assemble_runtime, RuntimeAssembly), (build_runtime, AgentRuntime)):
         assert iscoroutinefunction(build) and get_type_hints(build)["return"] is result
         params = signature(build).parameters
         assert list(params) == [

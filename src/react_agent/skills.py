@@ -55,16 +55,6 @@ class LoadedSkills:
     skills: List[LoadedSkill] = field(default_factory=list)
     tools: List[Tool] = field(default_factory=list)
 
-    @property
-    def instructions(self) -> str:
-        """兼容旧接口。显式访问此属性会读取并拼接所有已启用 Skill 的完整正文。
-
-        生产路由只对命中的单个 Skill 调用 load_instructions()，避免全量读取。
-        """
-        return "\n\n".join(
-            skill.load_instructions() for skill in self.skills
-        )
-
 
 class SkillLoader:
     """将目录、独立 Markdown 和配置内的纯文本合并为同一个能力目录。"""

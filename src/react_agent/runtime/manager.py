@@ -36,8 +36,8 @@ class AgentManager:
     @staticmethod
     async def _default_builder(config: AppConfig, base_dir: Path, **kwargs: Any) -> Any:
         """延迟导入 factory，避免 runtime 与 factory 形成模块循环依赖。"""
-        from ..factory import build_agent
-        return await build_agent(config, base_dir, **kwargs)
+        from ..factory import assemble_runtime
+        return await assemble_runtime(config, base_dir, **kwargs)
 
     @staticmethod
     def _fingerprint(path: Path, config: AppConfig, overrides: Mapping[str, Any]) -> str:

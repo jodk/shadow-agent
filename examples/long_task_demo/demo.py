@@ -10,7 +10,7 @@ from typing import Any, AsyncIterator
 from unittest.mock import patch
 
 from react_agent.config import AppConfig
-from react_agent.factory import BuiltAgent, build_agent
+from react_agent.factory import RuntimeAssembly, assemble_runtime
 from react_agent.model import AssistantMessage, ModelResponse, ToolCall
 
 SESSION = "demo"
@@ -37,7 +37,7 @@ class LocalModel:
 
 
 @asynccontextmanager
-async def running(work: Path) -> AsyncIterator[BuiltAgent]:
+async def running(work: Path) -> AsyncIterator[RuntimeAssembly]:
     """只替换模型客户端；两次启动共用临时任务库和会话库。"""
     server = {
         "name": "reports",
@@ -48,7 +48,16 @@ async def running(work: Path) -> AsyncIterator[BuiltAgent]:
         "reconnect": False,
     }
     config = AppConfig.model_validate({
-        "model": {"base_url": "http://localhost", "api_key": "unused", "model": "local"},
+        "models": {
+            "active": "default",
+            "presets": [{
+                "id": "default",
+                "name": "本地模型",
+                "base_url": "http://localhost",
+                "api_key": "unused",
+                "model": "local",
+            }],
+        },
         "agent": {"memory_db": "memory.db", "vector_enabled": False},
         "tools": {"mcp_servers": [server]},
         "long_tasks": {
@@ -58,7 +67,7 @@ async def running(work: Path) -> AsyncIterator[BuiltAgent]:
         },
     })
     with patch("react_agent.factory.OpenAICompatibleClient", return_value=LocalModel()):
-        built = await build_agent(config, base_dir=work)
+        built = await assemble_runtime(config, base_dir=work)
     try:
         await built.start()
         yield built

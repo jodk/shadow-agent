@@ -5,10 +5,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from react_agent.agent import ReActAgent
+from react_agent.agent import AgentEngine
 from react_agent.api import create_app
 from react_agent.model import AssistantMessage, ModelResponse, TokenUsage
+from react_agent.memory import SQLiteMemory
 from react_agent.tools import ToolRegistry, tool
+from runtime_helpers import runtime_for_engine
 
 
 class EchoModel:
@@ -25,6 +27,23 @@ class EchoModel:
         )
 
 
+class CurrentTurnModel:
+    def __init__(self):
+        self.calls = []
+
+    async def complete(self, messages, tools):
+        self.calls.append([dict(item) for item in messages])
+        current = next(
+            item["content"]
+            for item in reversed(messages)
+            if item["role"] == "user"
+        )
+        return ModelResponse(
+            message=AssistantMessage(content=f"Current: {current}"),
+            usage=TokenUsage(prompt_tokens=1, completion_tokens=1),
+        )
+
+
 @tool
 def demo_tool(value: str) -> str:
     """A demo tool."""
@@ -33,8 +52,11 @@ def demo_tool(value: str) -> str:
 
 @pytest.fixture
 def client(tmp_path: Path) -> Iterator[TestClient]:
-    agent = ReActAgent(EchoModel(), ToolRegistry([demo_tool]))
-    app = create_app(agent=agent, config_path=tmp_path / "config.yaml")
+    agent = AgentEngine(EchoModel(), ToolRegistry([demo_tool]))
+    app = create_app(
+        runtime=runtime_for_engine(agent, SQLiteMemory(tmp_path / "memory.db")),
+        config_path=tmp_path / "config.yaml",
+    )
     with TestClient(app) as test_client:
         yield test_client
 
@@ -77,6 +99,10 @@ def test_stream_chat_keeps_session_history(client: TestClient) -> None:
     assert first_events[0]["type"] == "connected"
     assert first_events[-1]["type"] == "done"
     assert first_events[-1]["data"]["content"] == "Echo: hello"
+    assert all(
+        event["data"]["session_id"] == "demo"
+        for event in first_events
+    )
     assert first_events[-1]["data"]["usage"]["total_tokens"] == 15
     assert first_events[-1]["data"]["session_usage"]["total_tokens"] == 15
     assert second.status_code == 200
@@ -90,6 +116,67 @@ def test_stream_chat_keeps_session_history(client: TestClient) -> None:
     ]
     assert history_response.json()["usage"]["total_tokens"] == 30
     assert client.get("/api/sessions/demo/usage").json()["total_tokens"] == 30
+
+
+def test_each_round_uses_its_current_input_and_does_not_replay_previous_answer(
+    tmp_path: Path,
+) -> None:
+    model = CurrentTurnModel()
+    app = create_app(
+        runtime=runtime_for_engine(
+            AgentEngine(model, ToolRegistry()),
+            SQLiteMemory(tmp_path / "memory.db"),
+        ),
+        config_path=tmp_path / "config.yaml",
+    )
+    with TestClient(app) as test_client:
+        first = parse_sse(
+            test_client.post(
+                "/api/chat/stream",
+                json={"session_id": "turns", "message": "first request"},
+            ).text
+        )
+        second = parse_sse(
+            test_client.post(
+                "/api/chat/stream",
+                json={"session_id": "turns", "message": "second request"},
+            ).text
+        )
+
+    assert first[-1]["type"] == "done"
+    assert first[-1]["data"]["content"] == "Current: first request"
+    assert second[-1]["type"] == "done"
+    assert second[-1]["data"]["content"] == "Current: second request"
+    assert model.calls[1][-1] == {
+        "role": "user",
+        "content": "second request",
+    }
+
+
+def test_new_session_does_not_send_previous_session_messages_to_model(
+    tmp_path: Path,
+) -> None:
+    model = CurrentTurnModel()
+    app = create_app(
+        runtime=runtime_for_engine(
+            AgentEngine(model, ToolRegistry()),
+            SQLiteMemory(tmp_path / "memory.db"),
+        ),
+        config_path=tmp_path / "config.yaml",
+    )
+    with TestClient(app) as test_client:
+        test_client.post(
+            "/api/chat/stream",
+            json={"session_id": "old-session", "message": "上一会话的问题"},
+        )
+        test_client.post(
+            "/api/chat/stream",
+            json={"session_id": "new-session", "message": "当前问题"},
+        )
+
+    second_call = json.dumps(model.calls[1], ensure_ascii=False)
+    assert "上一会话的问题" not in second_call
+    assert "当前问题" in second_call
 
 
 def test_lists_tools_and_clears_session(client: TestClient) -> None:

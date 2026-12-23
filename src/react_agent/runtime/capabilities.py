@@ -307,9 +307,21 @@ class CapabilityCatalog:
             logger.error("capability_vector_sync_failed type=%s", type(exc).__name__)
 
     def search_keyword(self, query: str, limit: int) -> List[CapabilityHit]:
-        # SQLite FTS5 默认不会对中文做分词。除了保留英文/数字连续片段，
-        # 这里把中文文本拆成单字，保证“请查询上海天气”能够命中“天气”。
-        tokens = re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]", query)
+        # SQLite FTS5 默认不会对中文做分词。英文/数字保留连续片段，
+        # 中文使用完整片段和相邻双字片段，避免单字 OR 查询把无关能力误命中。
+        tokens: List[str] = []
+        for part in re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]+", query):
+            if re.fullmatch(r"[\u4e00-\u9fff]+", part):
+                if len(part) <= 1:
+                    tokens.append(part)
+                else:
+                    tokens.extend(
+                        [part, *(part[index:index + 2] for index in range(len(part) - 1))]
+                    )
+            else:
+                tokens.append(part)
+        # 保持顺序去重，避免长句重复片段放大某一条命中。
+        tokens = list(dict.fromkeys(tokens))
         if not tokens or limit <= 0:
             return []
         match_query = " OR ".join(f'"{token.replace(chr(34), "")}"' for token in tokens)
@@ -419,6 +431,25 @@ class CapabilityRouter:
         # 后台向量索引可能暂时保留已卸载的工具，不能据此恢复其权限。
         vector_hits = [hit for hit in vector_hits if hit.capability_id in ids]
         keyword_hits = [hit for hit in keyword_hits if hit.capability_id in ids]
+        if vector_hits:
+            # 向量库通常会返回 top-k，即使查询与所有能力都无关也会返回
+            # 结果。最低分和相对分差共同决定本轮是否接受向量命中。
+            # 这样不会把“最不相关的 top-1”误认为相关能力。
+            best_score = max(hit.score for hit in vector_hits)
+            minimum_score = max(
+                self.config.capability_vector_min_score,
+                best_score - self.config.capability_vector_score_gap,
+            )
+            vector_hits = [
+                hit for hit in vector_hits if hit.score >= minimum_score
+            ]
+            logger.info(
+                "capability_vector_relevance_filtered best_score=%.4f "
+                "minimum_score=%.4f retained=%d",
+                best_score,
+                minimum_score,
+                len(vector_hits),
+            )
         for hit in [*keyword_hits, *vector_hits]:
             hit.message_id = ids[hit.capability_id]
         fused = reciprocal_rank_fusion(

@@ -1,0 +1,202 @@
+classDiagram
+    class AgentCheckpointManager {
+        -AsyncSqliteSaver saver
+        -RunIndex run_index
+        -ToolExecutionLedger tool_ledger
+        -ApprovalStore approval_store
+        +start() async
+        +close() async
+        +new_identity(user_id, session_id, request_id) CheckpointIdentity
+        +decode_resume_token(token, user_id, session_id) CheckpointIdentity
+        +get_state(identity) async
+        +register_run(identity, metadata) async
+        +mark_interrupted(identity, checkpoint_id) async
+        +mark_completed(identity, checkpoint_id) async
+        +delete_thread(thread_id) async
+    }
+
+    class CheckpointIdentity {
+        +str thread_id
+        +str checkpoint_ns
+        +str checkpoint_id
+        +str run_id
+        +str user_scope
+        +str session_scope
+    }
+
+    class CheckpointMetadata {
+        +str run_id
+        +str request_id
+        +str graph_version
+        +str strategy
+        +str permission_mode
+        +str input_message_id
+        +str run_status
+    }
+
+    class ExecutionRequest {
+        +str mode
+        +str request_id
+        +CheckpointIdentity identity
+        +str strategy
+        +str message
+        +PermissionMode permission_mode
+    }
+
+    class AgentState {
+        +list messages
+        +list conversation
+        +list tool_definitions
+        +list allowed_tool_names
+        +str strategy
+        +int step
+        +dict usage
+        +list pending_tool_calls
+        +str last_assistant_content
+        +list plan
+        +int plan_index
+        +list plan_results
+        +str planning_phase
+        +str final_answer
+        +str status
+        +str error
+        +str run_id
+        +str input_message_id
+        +str graph_version
+        +list tool_execution_refs
+        +dict approval_ref
+    }
+
+    class AgentGraphFactory {
+        +build_react_graph(nodes, checkpointer)
+        +build_plan_and_execute_graph(nodes, checkpointer)
+        +compile_all(nodes, checkpointer)
+    }
+
+    class AgentEngine {
+        +AgentNodes nodes
+        +StateGraph react_graph
+        +StateGraph plan_graph
+        +stream(messages, execution, context, tools) AsyncIterator
+        +run(messages, execution, context, tools) str
+        -build_initial_state(messages, context) AgentState
+        -select_graph(strategy) StateGraph
+        -build_config(execution, context) RunnableConfig
+    }
+
+    class AgentNodes {
+        +prepare(state, config) dict
+        +call_model(state, config) dict
+        +execute_tools(state, config) dict
+        +complete(state, config) dict
+        +plan(state, config) dict
+        +plan_step(state, config) dict
+        +next_plan_step(state, config) dict
+        +synthesize(state, config) dict
+    }
+
+    class ChatService {
+        -dict session_locks
+        +stream(session_id, message, permission_mode, execution_mode, resume_token) AsyncIterator
+        +new_message_run(...) ExecutionRequest
+        +resume_run(...) ExecutionRequest
+        +append_assistant_once(run_id, input_message_id, content)
+    }
+
+    class RuntimeContext {
+        +str request_id
+        +str user_id
+        +str session_id
+        +str conversation_id
+        +list selected_skills
+        +list exposed_tools
+        +str permission_mode
+        +bind() contextmanager
+    }
+
+    class AsyncSqliteSaver {
+        +setup() async
+        +aget_tuple(config) CheckpointTuple
+        +aput(config, checkpoint, metadata, versions) RunnableConfig
+        +alist(config, filter, before, limit) AsyncIterator
+        +adelete_thread(thread_id) async
+    }
+
+    class RunIndex {
+        +create(identity, metadata) async
+        +get(identity) async
+        +update_checkpoint(identity, checkpoint_id) async
+        +list_resumable(user_scope, session_scope) async
+    }
+
+    class ToolExecutionLedger {
+        +reserve(identity, tool_call_id, tool_name, args_digest) async
+        +get(identity, tool_call_id) async
+        +mark_running(identity, tool_call_id) async
+        +mark_succeeded(identity, tool_call_id, result) async
+        +mark_failed(identity, tool_call_id, error) async
+        +mark_unknown(identity, tool_call_id) async
+    }
+
+    class ApprovalStore {
+        +create_pending(identity, tool_call, permission) async
+        +decide(approval_id, decision) async
+        +get(approval_id) async
+        +expire_pending(now) async
+    }
+
+    class ApprovalManager {
+        +request(session_id, tool_name, arguments, call_id, emitter) async
+        +decide(approval_id, session_id, approved) async
+        +cancel_session(session_id) async
+    }
+
+    class ToolRegistry {
+        +definitions(allowed_names) list
+        +execute(name, arguments, allowed_names, call_id) ToolResult
+        +set_permission_manager(manager)
+    }
+
+    class SQLiteMemory {
+        +append_message(session_id, message)
+        +build_context(session_id, current_message) list
+        +get_messages(session_id) list
+        +add_usage(session_id, usage)
+    }
+
+    class SQLiteTaskStore {
+        +register_once(user_id, conversation_id, task) dict
+        +get(user_id, conversation_id, task_id) dict
+        +upsert(user_id, conversation_id, task)
+        +close()
+    }
+
+    AgentCheckpointManager *-- AsyncSqliteSaver
+    AgentCheckpointManager *-- RunIndex
+    AgentCheckpointManager *-- ToolExecutionLedger
+    AgentCheckpointManager *-- ApprovalStore
+    AgentCheckpointManager ..> CheckpointIdentity
+    AgentCheckpointManager ..> CheckpointMetadata
+    AgentCheckpointManager ..> ExecutionRequest
+
+    AgentGraphFactory ..> AsyncSqliteSaver
+    AgentGraphFactory ..> AgentNodes
+    AgentEngine *-- AgentNodes
+    AgentEngine *-- AgentGraphFactory
+    AgentEngine ..> AgentState
+    AgentEngine ..> ExecutionRequest
+    AgentEngine ..> RuntimeContext
+
+    ChatService ..> AgentCheckpointManager
+    ChatService ..> AgentEngine
+    ChatService ..> SQLiteMemory
+    ChatService ..> RuntimeContext
+    RuntimeContext ..> ApprovalManager
+    AgentNodes ..> ToolRegistry
+    AgentNodes ..> ToolExecutionLedger
+    AgentNodes ..> ApprovalStore
+    ToolRegistry ..> ApprovalManager
+    ToolRegistry ..> RuntimeContext
+    AgentState ..> CheckpointMetadata
+    AgentNodes ..> SQLiteTaskStore
+    SQLiteTaskStore ..> SQLiteMemory

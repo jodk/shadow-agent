@@ -39,7 +39,18 @@ class FakeProvider:
 
 def make_config() -> AppConfig:
     """构造不需要真实模型请求的最小配置。"""
-    return AppConfig(model=ModelConfig(base_url="http://example.test", api_key="x", model="fake"))
+    return AppConfig.model_validate({
+        "models": {
+            "active": "default",
+            "presets": [{
+                "id": "default",
+                "name": "默认模型",
+                "base_url": "http://example.test",
+                "api_key": "x",
+                "model": "fake",
+            }],
+        },
+    })
 
 
 def test_runtime_context_mapping_child_and_unknown_metadata() -> None:
@@ -110,7 +121,10 @@ async def test_agent_runtime_start_stop_are_idempotent() -> None:
 @pytest.mark.asyncio
 async def test_agent_manager_reuses_same_config_and_refreshes_changed_content(tmp_path: Path) -> None:
     config_path = tmp_path / "config.yaml"
-    config_path.write_text("model: fake\n", encoding="utf-8")
+    config_path.write_text(
+        "models:\n  active: default\n  presets:\n    - id: default\n      name: 默认模型\n      base_url: http://example.test\n      api_key: x\n      model: fake\n",
+        encoding="utf-8",
+    )
     config = make_config()
     builds: list[object] = []
     stopped: list[object] = []
@@ -142,7 +156,10 @@ async def test_agent_manager_reuses_same_config_and_refreshes_changed_content(tm
     assert first is second
     assert len(builds) == 1
 
-    config_path.write_text("model: changed\n", encoding="utf-8")
+    config_path.write_text(
+        "models:\n  active: default\n  presets:\n    - id: default\n      name: 默认模型\n      base_url: http://example.test\n      api_key: changed\n      model: fake\n",
+        encoding="utf-8",
+    )
     third = await manager.get(config_path)
     assert third is not first
     assert len(builds) == 2

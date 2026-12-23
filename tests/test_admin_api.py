@@ -1,8 +1,11 @@
 """管理台 HTTP 契约：真实 ASGI 生命周期、临时配置与 SQLite，不访问外部服务。"""
 
+import base64
 from collections.abc import AsyncIterator
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -14,6 +17,8 @@ from react_agent.api import create_app
 from react_agent.config import ensure_admin_token, read_admin_token
 from react_agent.events import AgentEvent
 from react_agent.runtime import AgentRuntime
+from react_agent.agent import AgentEngine
+from runtime_helpers import runtime_for_engine
 
 
 ORIGIN = "http://127.0.0.1:8123"
@@ -28,7 +33,7 @@ Admin = tuple[httpx.AsyncClient, FastAPI, Path]
 async def admin(tmp_path, monkeypatch):
     path = tmp_path / "agent.yaml"
     path.write_text("""
-model: {model: old, base_url: 'https://model.test/v1', api_key: private-key}
+models: {active: default, presets: [{id: default, name: 默认模型, model: old, base_url: 'https://model.test/v1', api_key: private-key}]}
 agent: {vector_enabled: false}
 runtime: {auto_start_long_tasks: false}
 """, encoding="utf-8")
@@ -56,7 +61,7 @@ def _data(response, status=200, code="OK"):
 
 
 async def test_public_shell_but_no_admin_data_in_embedded_mode():
-    app = create_app(agent=object())
+    app = create_app(runtime=runtime_for_engine(AgentEngine(object())))
     async with app.router.lifespan_context(app), httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
     ) as client:
@@ -149,6 +154,31 @@ async def test_preview_rejects_malformed_input_without_echo(
         _data(response, 422, "INVALID_SKILL")
         assert token not in response.text
     assert "private-" not in caplog.text and token not in caplog.text
+
+
+async def test_preview_accepts_zip_skill_package_as_base64(admin: Admin) -> None:
+    client, _, _ = admin
+    output = BytesIO()
+    with ZipFile(output, "w") as package:
+        package.writestr(
+            "brief/SKILL.md",
+            "---\nname: brief\ndescription: ZIP 技能\n---\n正文",
+        )
+        package.writestr("brief/reference.txt", "不会写入配置")
+    payload = {
+        "filename": "brief.zip",
+        "content_base64": base64.b64encode(output.getvalue()).decode("ascii"),
+    }
+    draft = _data(await client.post(PREVIEW, json=payload))
+    assert draft == {
+        "name": "brief",
+        "description": "ZIP 技能",
+        "body": "正文",
+        "keywords": [],
+        "enabled": True,
+        "user_invocable": True,
+        "disable_model_invocation": False,
+    }
 
 
 async def test_preview_only_applies_as_confirmed_inline_text(admin: Admin) -> None:

@@ -19,22 +19,34 @@ SCRIPT = ROOT / "scripts/agent.sh"
 
 
 def test_model_key_and_wakeup(monkeypatch: pytest.MonkeyPatch) -> None:
-    """仅整字段引用取环境值，旧配置不触发终态模型调用。"""
-    model = {"model": "test", "api_key": "${TEST_AGENT_KEY}", "base_url": "http://localhost"}
+    """仅整字段引用取环境值，配置不触发终态模型调用。"""
+    models = {
+        "active": "default",
+        "presets": [{
+            "id": "default",
+            "name": "默认模型",
+            "model": "test",
+            "api_key": "${TEST_AGENT_KEY}",
+            "base_url": "http://localhost",
+        }],
+    }
     monkeypatch.delenv("TEST_AGENT_KEY", raising=False)
     with pytest.raises(ValueError, match="TEST_AGENT_KEY"):
-        AppConfig(model=model)
+        AppConfig(models=models).model
     monkeypatch.setenv("TEST_AGENT_KEY", "  ")
     with pytest.raises(ValueError, match="TEST_AGENT_KEY"):
-        AppConfig(model=model)
+        AppConfig(models=models).model
     monkeypatch.setenv("TEST_AGENT_KEY", "test-secret")
-    cfg = AppConfig(model=model)
+    cfg = AppConfig(models=models)
     assert cfg.model.api_key == "test-secret"
     assert "test-secret" not in repr(cfg)
     assert cfg.long_tasks.wakeup.invoke_model is False
     for literal in ("legacy-key", "prefix-${TEST_AGENT_KEY}", "${TEST_AGENT_KEY}/suffix"):
         cfg = AppConfig(
-            model={**model, "api_key": literal},
+            models={
+                **models,
+                "presets": [{**models["presets"][0], "api_key": literal}],
+            },
             long_tasks={"wakeup": {"invoke_model": True}},
         )
         assert cfg.model.api_key == literal
@@ -107,7 +119,7 @@ def test_offline_check(env: dict[str, str]) -> None:
     assert run_script("init", env).returncode == 0
     path = Path(env["AGENT_CONFIG"])
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    data["model"]["api_key"] = "${TEST_AGENT_KEY}"
+    data["models"]["presets"][0]["api_key"] = "${TEST_AGENT_KEY}"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     failed = run_script("check", env)
     assert failed.returncode != 0 and "TEST_AGENT_KEY" in failed.stderr
@@ -142,7 +154,7 @@ def test_admin_token_commands(env: dict[str, str]) -> None:
     path = Path(env["AGENT_CONFIG"])
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["admin"]["token_file"] = "./secret dir/token"
-    data["model"]["api_key"] = "${KEY_NOT_IN_SECOND_TERMINAL}"
+    data["models"]["presets"][0]["api_key"] = "${KEY_NOT_IN_SECOND_TERMINAL}"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     token = path.parent / "secret dir/token"
     assert run_script("admin-token", env, "show").returncode != 0
@@ -191,7 +203,10 @@ def test_start_health_and_shutdown(env: dict[str, str]) -> None:
     # 即使服务端误发模型请求也只会访问本机不可用的地址。
     path = Path(env["AGENT_CONFIG"])
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    data["model"].update(base_url="http://127.0.0.1:1", api_key="private-test-key")
+    data["models"]["presets"][0].update(
+        base_url="http://127.0.0.1:1",
+        api_key="private-test-key",
+    )
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     probe = {**env, "AGENT_CONFIG": "missing.yaml", "AGENT_VENV": "absent"}
     proc = subprocess.Popen(

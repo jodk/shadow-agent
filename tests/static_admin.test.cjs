@@ -134,6 +134,41 @@ async function home() {
   assert.equal(await page.locator('#session-total-tokens').textContent(), '7');
   assert.deepEqual(chats, [{session_id:id, message:'首页问题'}]);
 
+  // 旧请求在切换会话后才返回时，事件必须被请求代际和 session_id
+  // 双重隔离，不能写入新会话的消息区，也不能清理新请求的状态。
+  await page.evaluate(() => {
+    const previousFetch = window.fetch;
+    window.fetch = (url, options) => {
+      const body = JSON.parse(options?.body || '{}');
+      if (body.message !== '旧会话请求') return previousFetch(url, options);
+      window.resolveOldSession = () => {};
+      return new Promise(resolve => {
+        window.resolveOldSession = () => resolve(new Response(
+          'event: assistant_delta\r\ndata: ' + JSON.stringify({
+            content: '旧会话答案', session_id: body.session_id,
+          }) + '\r\n\r\n' +
+          'event: assistant_completed\r\ndata: ' + JSON.stringify({
+            content: '旧会话答案', session_id: body.session_id,
+          }) + '\r\n\r\n' +
+          'event: done\r\ndata: ' + JSON.stringify({
+            content: '旧会话答案', session_id: body.session_id,
+          }) + '\r\n\r\n',
+          {headers:{'Content-Type':'text/event-stream'}},
+        ));
+      });
+    };
+  });
+  await input.fill('旧会话请求');
+  await click('发送');
+  await page.waitForFunction(() => typeof window.resolveOldSession === 'function');
+  await click('新会话');
+  await input.fill('新会话请求');
+  await click('发送');
+  await page.getByText('首页回答', {exact:true}).waitFor();
+  await page.evaluate(() => window.resolveOldSession());
+  await page.waitForTimeout(50);
+  assert.doesNotMatch(await page.locator('#messages').textContent(), /旧会话答案/);
+
   await page.setViewportSize(mobile);
   const list = page.locator('#session-list');
   assert.ok(await list.isHidden());
@@ -294,8 +329,8 @@ async function upload() {
   const picker = page.locator('input[type=file]');
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), click('上传技能')]);
   assert.ok(!chooser.isMultiple());
-  assert.equal(await picker.getAttribute('accept'), '.md');
-  assert.match(await page.locator('#heading + p').textContent(), /UTF-8.*256 KiB.*本机预览/);
+  assert.equal(await picker.getAttribute('accept'), '.md,.zip');
+  assert.match(await page.locator('#heading + p').textContent(), /UTF-8.*256 KiB.*ZIP.*本机预览/);
   await chooser.setFiles([]);
   assert.ok(await page.locator('#save').isDisabled());
   assert.deepEqual(previews, []);
@@ -490,6 +525,7 @@ async function chat() {
   assert.ok(await page.locator('#agent-draft').isHidden());
   assert.deepEqual(await page.evaluate(() => [{...localStorage}, sessionStorage.length]),
     [{'react-agent-session':'original'}, 0]);
+
 }
 
 (async () => {

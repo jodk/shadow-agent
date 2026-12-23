@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, List, Optional
 
-from .agent import ReActAgent
+from .agent import AgentEngine
+from .agent.checkpoint import AgentCheckpointStore
 from .config import AppConfig, LongTasksConfig, MCPServerConfig
 from .harness import (
     HookManager,
@@ -37,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass
-class BuiltAgent:
+class RuntimeAssembly:
     """完整应用装配结果。
 
     把这些对象放在一个结果对象里，API 和 CLI 可以共享完全相同的工具、
@@ -45,13 +46,14 @@ class BuiltAgent:
     """
 
     # dataclass 让装配结果像一个有名字的容器，比长元组更容易阅读。
-    agent: ReActAgent
+    engine: AgentEngine
     providers: List[MCPToolProvider]
     skills: List[LoadedSkill]
     capability_catalog: CapabilityCatalog
     capability_router: CapabilityRouter
     long_tasks_config: Optional[LongTasksConfig] = None
     task_store: Any = None
+    checkpoint_store: Any = None
     task_manager: Any = None
     wakeup_adapter: Any = None
     plugin_registry: Optional[PluginRegistry] = None
@@ -65,9 +67,9 @@ class BuiltAgent:
     memory: SQLiteMemory | None = None
 
     async def start(self) -> None:
-        """启动统一运行时；保留旧代码直接操作 BuiltAgent 的兼容入口。"""
+        """启动统一运行时。"""
         if self._closed:
-            raise RuntimeError("BuiltAgent 已关闭")
+            raise RuntimeError("RuntimeAssembly 已关闭")
         try:
             if self.runtime is not None:
                 await self.runtime.start()
@@ -78,7 +80,7 @@ class BuiltAgent:
             raise
 
     async def close(self) -> None:
-        """幂等关闭；兼容没有绑定 Runtime 的旧装配结果。"""
+        """幂等关闭装配资源。"""
         if self.runtime is not None:
             await self.runtime.stop()
         elif not self._closed:
@@ -86,6 +88,7 @@ class BuiltAgent:
             await close_resources(
                 task_manager=self.task_manager, providers=self.providers,
                 task_store=self.task_store, memory=self.memory,
+                checkpoint_store=self.checkpoint_store,
             )
         self._closed = True
 
@@ -94,13 +97,13 @@ class BuiltAgent:
         if self.runtime is not None:
             return self.runtime.snapshot()
         return {
-            "tools": len(self.agent.tools.list()),
+            "tools": len(self.engine.tools.list()),
             "providers": len(self.providers),
             "long_tasks": self.task_manager is not None,
         }
 
 
-async def build_agent(
+async def assemble_runtime(
     config: AppConfig,
     base_dir: Path,
     *,
@@ -108,8 +111,8 @@ async def build_agent(
     memory_path: Path | None = None,
     capability_vector_store: ChromaVectorStore | None = None,
     memory_vector_store: ChromaVectorStore | None = None,
-) -> BuiltAgent:
-    """创建完整 Agent、Skill 能力目录和能力路由。
+) -> RuntimeAssembly:
+    """创建完整 Runtime 装配结果、Skill 能力目录和能力路由。
 
     ``memory_path`` 和向量库由 API 在创建共享 embedding 模型后传入。
     没有传入向量库时仍然会建立 SQLite/BM25 能力索引，适合 CLI 或无向量环境。
@@ -191,6 +194,7 @@ async def build_agent(
     if len({server.name for server in configured_servers}) != len(configured_servers):
         raise ValueError("已启用的 MCP 服务名称不能重复")
     task_store = None
+    checkpoint_store = None
     task_manager = None
     memory = None
     wakeup_adapter = None
@@ -211,19 +215,7 @@ async def build_agent(
                 len(mcp_tools),
             )
             for item in mcp_tools:
-                try:
-                    registry.register(item)
-                except ValueError:
-                    # 多个 Server 可以提供同名旧别名；保留稳定命名空间工具，
-                    # 冲突别名只记录并跳过，避免启动阶段静默覆盖工具。
-                    if getattr(item, "legacy_alias", False):
-                        logger.warning(
-                            "mcp_legacy_alias_skipped server=%s tool=%s",
-                            server.name,
-                            item.name,
-                        )
-                        continue
-                    raise
+                registry.register(item)
             provider.bind_registry(registry)
             if provider.server_instructions:
                 prompt_composer.register(
@@ -239,13 +231,20 @@ async def build_agent(
             len(registry.list()),
             len(config.agent.system_prompt),
         )
-        agent = ReActAgent(
+        checkpoint_path = Path(config.agent.checkpoint_db)
+        if not checkpoint_path.is_absolute():
+            checkpoint_path = base_dir / checkpoint_path
+        checkpoint_store = AgentCheckpointStore(checkpoint_path)
+        checkpointer = await checkpoint_store.start()
+        engine = AgentEngine(
             model=OpenAICompatibleClient(config.model),
             tools=registry,
             system_prompt=config.agent.system_prompt,
             max_steps=config.agent.max_steps,
+            max_plan_steps=config.agent.max_plan_steps,
             prompt_composer=prompt_composer,
             hooks=hooks,
+            checkpointer=checkpointer,
         )
         memory_path = memory_path or base_dir / config.agent.memory_db
         memory = SQLiteMemory(
@@ -261,7 +260,7 @@ async def build_agent(
             task_store = SQLiteTaskStore(db_path)
             # 先绑定会话再允许恢复；只有显式开启时，投递适配器才持有模型。
             wakeup_adapter = SessionWakeupAdapter(
-                memory, model=agent.model if long_tasks_config.wakeup.invoke_model else None,
+                memory, model=engine.model if long_tasks_config.wakeup.invoke_model else None,
             )
             task_manager = AsyncMCPTaskManager(
                 store=task_store,
@@ -294,8 +293,8 @@ async def build_agent(
         )
         capability_router = CapabilityRouter(capability_catalog, registry, config.agent)
         # 用关键字参数构造 dataclass，可读性高于依赖字段顺序。
-        built = BuiltAgent(
-            agent=agent,
+        built = RuntimeAssembly(
+            engine=engine,
             memory=memory,
             providers=providers,
             skills=skills.skills,
@@ -303,6 +302,7 @@ async def build_agent(
             capability_router=capability_router,
             long_tasks_config=long_tasks_config,
             task_store=task_store,
+            checkpoint_store=checkpoint_store,
             task_manager=task_manager,
             wakeup_adapter=wakeup_adapter,
             plugin_registry=plugin_registry,
@@ -330,7 +330,8 @@ async def build_agent(
     except BaseException:
         # 包括连接中途取消和装配后段的索引/插件异常。只有完整返回后才转移所有权。
         await close_resources(
-            task_manager=task_manager, providers=providers, task_store=task_store, memory=memory,
+            task_manager=task_manager, providers=providers, task_store=task_store,
+            memory=memory, checkpoint_store=checkpoint_store,
         )
         raise
 
@@ -343,12 +344,8 @@ async def build_runtime(
     capability_vector_store: ChromaVectorStore | None = None,
     memory_vector_store: ChromaVectorStore | None = None,
 ) -> AgentRuntime:
-    """构建并启动一个宿主 Runtime，供新入口使用。
-
-    ``build_agent`` 仍然返回完整 ``BuiltAgent`` 以兼容旧代码；新代码如果只
-    需要统一生命周期，可以直接取得已经启动的 ``AgentRuntime``。
-    """
-    built = await build_agent(
+    """构建并启动一个宿主 Runtime。"""
+    built = await assemble_runtime(
         config,
         base_dir,
         memory_path=memory_path,
@@ -357,7 +354,7 @@ async def build_runtime(
     )
     if built.runtime is None:  # pragma: no cover - 防御未来替换 Builder
         await built.close()
-        raise RuntimeError("build_agent 未创建 AgentRuntime")
+        raise RuntimeError("assemble_runtime 未创建 AgentRuntime")
     await built.start()
     return built.runtime
 

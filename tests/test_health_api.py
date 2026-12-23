@@ -17,7 +17,7 @@ from react_agent.request_context import current_request_context
 def config_path(tmp_path: Path) -> Path:
     path = tmp_path / "agent.yaml"
     path.write_text("""
-model: {base_url: 'http://example.test', api_key: private-key, model: fake}
+models: {active: default, presets: [{id: default, name: 默认模型, base_url: 'http://example.test', api_key: private-key, model: fake}]}
 agent: {vector_enabled: false, system_prompt: private-prompt}
 runtime: {auto_start_long_tasks: false, description: private-description}
 logging: {file: null}
@@ -87,7 +87,7 @@ async def test_api_uses_runtime_stream_and_shared_memory(config_path: Path) -> N
             yield AgentEvent("assistant_delta", {"content": text})
             yield AgentEvent("assistant_completed", {"content": text})
 
-        runtime.agent.stream = stream
+        runtime.built.engine.stream = stream
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.post("/api/chat/stream", json={"session_id": "demo", "message": text})

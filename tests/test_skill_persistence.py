@@ -26,7 +26,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     ensure_admin_token(tmp_path / "data/admin-token")
     path = tmp_path / "agent.yaml"
     path.write_text(
-        "model: {model: demo, base_url: 'http://127.0.0.1:1/v1', api_key: offline}\n"
+        "models: {active: default, presets: [{id: default, name: 默认模型, model: demo, base_url: 'http://127.0.0.1:1/v1', api_key: offline}]}\n"
         "agent: {vector_enabled: false}\n"
         "long_tasks: {enabled: false}\n"
         "skills: {directories: [./skills]}\n",

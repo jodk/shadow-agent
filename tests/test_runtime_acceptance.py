@@ -18,7 +18,10 @@ from react_agent.long_tasks.observer import LongTaskToolObserver
 from react_agent.long_tasks.proof import verify_proof_chain
 from react_agent.long_tasks.store import SQLiteTaskStore
 from react_agent.long_tasks.wakeup import SessionWakeupAdapter
+from react_agent.memory.sqlite import SQLiteMemory
 from react_agent.tools import Tool, ToolRegistry
+from react_agent.agent import AgentEngine
+from runtime_helpers import runtime_for_engine
 
 
 async def test_declared_task_survives_manager_restart_and_delivers_once(
@@ -90,7 +93,10 @@ async def test_declared_task_survives_manager_restart_and_delivers_once(
         await manager.run_once()
 
     # 复用嵌入模式原有的临时会话库，由 lifespan 关闭并清理临时目录。
-    app = create_app(agent=object())
+    memory = SQLiteMemory(tmp_path / "memory.sqlite")
+    app = create_app(
+        runtime=runtime_for_engine(AgentEngine(object()), memory=memory),
+    )
     transport = httpx.ASGITransport(app=app)
     async with app.router.lifespan_context(app), httpx.AsyncClient(
         transport=transport, base_url="http://test",
@@ -157,6 +163,8 @@ async def test_declared_task_survives_manager_restart_and_delivers_once(
             replay = await client.get(f"/api/sessions/{session}")
             assert replay.json()["messages"] == [message]
             assert (await client.get("/api/sessions/other")).json()["messages"] == []
+
+    await memory.close()
 
     # 在调度器外核对实际调用，避免模拟器断言被当成 MCP 错误重试。
     submit.assert_awaited_once()

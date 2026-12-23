@@ -9,7 +9,7 @@ LangGraph 节点在运行过程中会产生大量过程事件（模型开始、�
 
 本模块用 ``asyncio.Queue`` 在两者之间搭一座桥：
 
-    节点（生产者） --emit()--> EventBridge 队列 --iter_events()--> ReActAgent.stream()
+    节点（生产者） --emit()--> EventBridge 队列 --iter_events()--> AgentEngine.stream()
 
 这样做的优点：
 
@@ -54,7 +54,7 @@ class EventBridge:
 
     同时实现：
     - ``emit()``：供 LangGraph 节点同步调用，非阻塞入队；
-    - ``iter_events()``：供 ``ReActAgent.stream()`` 异步迭代；
+    - ``iter_events()``：供 ``AgentEngine.stream()`` 异步迭代；
     - ``close()``：图执行结束时关闭队列。
     """
 

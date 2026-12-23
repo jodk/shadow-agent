@@ -172,6 +172,183 @@ class AgentNodes:
             "final_answer": "",
             "status": STATUS_RUNNING,
             "error": "",
+            "plan": [],
+            "plan_index": 0,
+            "plan_results": [],
+            "planning_phase": "",
+        }
+
+    async def plan(
+        self,
+        state: AgentState,
+        config: RunnableConfig,
+    ) -> Dict[str, Any]:
+        """规划节点：先把用户目标拆成有限、可执行的步骤。
+
+        规划调用不暴露业务工具，避免模型在“写计划”阶段提前产生副作用。
+        计划解析采用 JSON 优先、纯文本行回退，兼容能力不同的 OpenAI 兼容
+        模型；解析失败时退化为一个“直接完成用户请求”的步骤，而不是让整轮
+        对话因为格式不稳定而失败。
+        """
+
+        conversation = list(state.get("conversation") or [])
+        max_plan_steps = max(1, int(state.get("max_plan_steps", 6)))
+        planning_prompt = (
+            "请为当前用户任务制定一个简短执行计划。"
+            "只返回 JSON 对象，格式为 {\"steps\":[\"步骤1\",\"步骤2\"]}；"
+            f"最多 {max_plan_steps} 步。每步必须是具体动作，不要调用工具，不要解释。"
+        )
+        planner_messages = [
+            *conversation,
+            {"role": "user", "content": planning_prompt},
+        ]
+        emit_event(config, "model_started", {"step": 0, "phase": "planning"})
+
+        async def forward_delta(delta: str) -> None:
+            # 规划文本不是最终答复，使用独立事件，避免前端把 JSON 当成回答展示。
+            emit_event(config, "plan_delta", {"content": delta})
+
+        try:
+            response = await self._model_invoker.invoke(
+                planner_messages,
+                [],
+                on_delta=forward_delta,
+            )
+        except Exception as exc:
+            logger.exception("agent_plan_failed")
+            message = f"{type(exc).__name__}: {exc}"
+            emit_event(config, "error", {"message": message})
+            return {
+                "status": STATUS_FAILED,
+                "error": message,
+                "planning_phase": "failed",
+            }
+
+        usage = self._model_invoker.response_usage(response)
+        accumulated_usage = add_usage(state.get("usage"), usage)
+        emit_event(config, "model_usage", {**usage.as_dict(), "step": 0, "phase": "planning"})
+
+        plan = self._parse_plan(response.message.content, max_plan_steps)
+        emit_event(
+            config,
+            "plan_created",
+            {"steps": plan, "count": len(plan)},
+        )
+        return {
+            "usage": accumulated_usage,
+            "plan": plan,
+            "plan_index": 0,
+            "plan_results": [],
+            "planning_phase": "executing",
+            "status": STATUS_RUNNING,
+            "error": "",
+        }
+
+    async def plan_step(
+        self,
+        state: AgentState,
+        config: RunnableConfig,
+    ) -> Dict[str, Any]:
+        """把当前计划步骤作为执行指令加入对话，然后交给普通工具循环。"""
+
+        plan = list(state.get("plan") or [])
+        index = int(state.get("plan_index", 0))
+        if not plan or index >= len(plan):
+            return {"planning_phase": "synthesizing"}
+
+        instruction = (
+            f"当前计划步骤（{index + 1}/{len(plan)}）：{plan[index]}\n"
+            "请完成这一步。需要可靠外部信息时调用工具；完成后用简短文本说明本步结果。"
+        )
+        conversation = [
+            *(state.get("conversation") or []),
+            {"role": "user", "content": instruction},
+        ]
+        emit_event(
+            config,
+            "plan_step_started",
+            {"index": index, "step": plan[index], "total": len(plan)},
+        )
+        return {
+            "conversation": conversation,
+            "planning_phase": "executing",
+            "pending_tool_calls": [],
+        }
+
+    async def next_plan_step(
+        self,
+        state: AgentState,
+        config: RunnableConfig,
+    ) -> Dict[str, Any]:
+        """记录当前步骤结果并把下一步指令放入对话。"""
+
+        plan = list(state.get("plan") or [])
+        index = int(state.get("plan_index", 0))
+        results = list(state.get("plan_results") or [])
+        if plan and index < len(plan):
+            result = state.get("last_assistant_content") or ""
+            results.append({"index": index, "step": plan[index], "result": result})
+            emit_event(
+                config,
+                "plan_step_completed",
+                {"index": index, "step": plan[index], "result": result},
+            )
+        next_index = index + 1
+        return {
+            "plan_index": next_index,
+            "plan_results": results,
+            "last_assistant_content": "",
+            "pending_tool_calls": [],
+        }
+
+    async def synthesize(
+        self,
+        state: AgentState,
+        config: RunnableConfig,
+    ) -> Dict[str, Any]:
+        """汇总节点：禁用工具，让模型只根据计划结果生成用户可见答案。"""
+
+        plan = list(state.get("plan") or [])
+        index = int(state.get("plan_index", 0))
+        results = list(state.get("plan_results") or [])
+        if plan and index < len(plan):
+            results.append(
+                {
+                    "index": index,
+                    "step": plan[index],
+                    "result": state.get("last_assistant_content") or "",
+                }
+            )
+            emit_event(
+                config,
+                "plan_step_completed",
+                {
+                    "index": index,
+                    "step": plan[index],
+                    "result": state.get("last_assistant_content") or "",
+                },
+            )
+
+        result_text = json.dumps(results, ensure_ascii=False)
+        conversation = [
+            *(state.get("conversation") or []),
+            {
+                "role": "user",
+                "content": (
+                    "所有计划步骤已经完成。请根据以下步骤结果直接回答用户，"
+                    "不要再调用工具，不要提及内部计划。\n"
+                    f"步骤结果：{result_text}"
+                ),
+            },
+        ]
+        return {
+            "conversation": conversation,
+            "tool_definitions": [],
+            "allowed_tool_names": [],
+            "plan_results": results,
+            "planning_phase": "synthesizing",
+            "pending_tool_calls": [],
+            "last_assistant_content": "",
         }
 
     async def call_model(
@@ -346,6 +523,7 @@ class AgentNodes:
                 name,
                 arguments,
                 allowed_names=allowed_names,
+                call_id=call_id,
             )
 
             logger.info(
@@ -458,3 +636,47 @@ class AgentNodes:
                 "arguments": json.dumps(call.arguments, ensure_ascii=False),
             },
         }
+
+    @staticmethod
+    def _parse_plan(content: Optional[str], max_plan_steps: int) -> List[str]:
+        """解析规划模型输出，并清理空步骤、重复步骤和 Markdown 包裹。"""
+
+        raw = (content or "").strip()
+        candidate: Any = None
+        if raw:
+            try:
+                candidate = json.loads(raw)
+            except json.JSONDecodeError:
+                # 某些模型会用 ```json ... ``` 包裹 JSON；只去掉外围代码围栏，
+                # 不对步骤正文做激进清洗，避免破坏用户语言。
+                if raw.startswith("```") and raw.endswith("```"):
+                    stripped = raw[3:-3].strip()
+                    if stripped.lower().startswith("json"):
+                        stripped = stripped[4:].lstrip()
+                    try:
+                        candidate = json.loads(stripped)
+                    except json.JSONDecodeError:
+                        candidate = None
+
+        if isinstance(candidate, dict):
+            candidate = candidate.get("steps")
+        if not isinstance(candidate, list):
+            # JSON 失败时允许模型返回 Markdown 编号列表作为保守回退。
+            candidate = [
+                line.lstrip("-*0123456789.、）) ").strip()
+                for line in raw.splitlines()
+                if line.strip()
+            ]
+
+        steps: List[str] = []
+        seen: Set[str] = set()
+        for item in candidate:
+            if isinstance(item, dict):
+                item = item.get("step") or item.get("description") or ""
+            text = str(item).strip()
+            if text and text not in seen:
+                steps.append(text)
+                seen.add(text)
+            if len(steps) >= max_plan_steps:
+                break
+        return steps or ["直接完成用户请求"]

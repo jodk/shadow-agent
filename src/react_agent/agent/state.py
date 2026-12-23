@@ -34,7 +34,7 @@ class AgentState(TypedDict, total=False):
     """
 
     # ------------------------------------------------------------------
-    # 本轮调用的输入（由 ReActAgent.stream() 写入初始状态）
+    # 本轮调用的输入（由 AgentEngine.stream() 写入初始状态）
     # ------------------------------------------------------------------
     # 调用方传入的历史消息（OpenAI chat 格式），不包含 system 消息。
     messages: List[Dict[str, Any]]
@@ -45,8 +45,12 @@ class AgentState(TypedDict, total=False):
     allowed_tool_names: Optional[List[str]]
     # Agent 的基础 system 提示词。
     system_prompt: str
-    # 允许的最大模型调用次数，防止模型无限调用工具。
+    # 执行阶段允许的最大模型调用次数，防止模型无限调用工具；规划调用不计入。
     max_steps: int
+    # ``react`` 保持原有循环；``plan-and-execute`` 先生成有限计划，再逐步执行。
+    strategy: str
+    # 计划最多允许的步骤数，防止规划模型返回超长计划。
+    max_plan_steps: int
 
     # ------------------------------------------------------------------
     # prepare 节点生成
@@ -68,6 +72,17 @@ class AgentState(TypedDict, total=False):
     pending_tool_calls: List[Dict[str, Any]]
     # 最近一次模型返回的文本内容，用于最终回答节点。
     last_assistant_content: str
+    # Plan-and-Execute 专用字段。计划正文只保存短文本，便于检查点序列化。
+    plan: List[str]
+    plan_index: int
+    plan_results: List[Dict[str, Any]]
+    # planning / executing / synthesizing；ReAct 模式不依赖此字段。
+    planning_phase: str
+
+    # checkpoint 恢复校验信息，不会注入模型提示词。
+    checkpoint_user_id: str
+    checkpoint_session_id: str
+    checkpoint_conversation_id: str
 
     # ------------------------------------------------------------------
     # 结束状态

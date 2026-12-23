@@ -1,3 +1,9 @@
+"""Agent 运行过程中传递的最小事件对象。
+
+事件是解耦 API、CLI 和 Agent 核心的关键：Agent 只产生 ``AgentEvent``，
+至于事件最终打印到终端、编码成 SSE，还是由测试收集，由调用方决定。
+"""
+
 from dataclasses import dataclass, field
 from typing import Any, Dict
 

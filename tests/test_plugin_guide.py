@@ -62,7 +62,7 @@ async def test_apply_greet_and_disable(
     monkeypatch.setattr("react_agent.admin.service.configure_logging", lambda *_: None)
     path = tmp_path / "demo.yaml"
     path.write_text(
-        "model: {base_url: 'http://127.0.0.1:1/v1', api_key: offline, model: demo}\n"
+        "models: {active: default, presets: [{id: default, name: 默认模型, base_url: 'http://127.0.0.1:1/v1', api_key: offline, model: demo}]}\n"
         "agent: {vector_enabled: false, always_tools: [greet]}\n"
         "long_tasks: {enabled: false}\n",
         encoding="utf-8",
@@ -86,7 +86,7 @@ async def test_apply_greet_and_disable(
         allowed = set((await built.capability_router.route("你好")).tool_names)
         assert "greet" in allowed
         assert "问候时使用 greet。" in await built.prompt_composer.acompose(tools=allowed)
-        execute = built.agent.tools.execute
+        execute = built.engine.tools.execute
         assert not (await execute("greet", {"name": "小林"}, allowed_names=set())).ok
         result = await execute("greet", {"name": "小林"}, allowed_names=allowed)
         assert result.ok and result.value == "你好，小林！"

@@ -11,14 +11,17 @@ from typing import Any, Dict, List
 
 import pytest
 
-from react_agent.agent import ReActAgent
+from react_agent.agent import AgentEngine
 from react_agent.agent.graph import (
     ROUTE_CALL_MODEL,
     ROUTE_COMPLETE,
     ROUTE_END,
     ROUTE_EXECUTE_TOOLS,
     ROUTE_LIMIT_REACHED,
+    ROUTE_NEXT_PLAN_STEP,
+    ROUTE_SYNTHESIZE,
     route_after_model,
+    route_after_plan_model,
     route_after_tools,
 )
 from react_agent.events import AgentEvent
@@ -118,7 +121,7 @@ def _register_echo(registry: ToolRegistry) -> None:
     )
 
 
-async def _collect(agent: ReActAgent, messages, **kwargs) -> List[AgentEvent]:
+async def _collect(agent: AgentEngine, messages, **kwargs) -> List[AgentEvent]:
     return [event async for event in agent.stream(messages, **kwargs)]
 
 
@@ -129,7 +132,7 @@ async def test_agent_runs_without_tools_and_emits_stream_events():
         [_response("hello", prompt_tokens=12, completion_tokens=3)],
         deltas=[["he", "llo"]],
     )
-    agent = ReActAgent(
+    agent = AgentEngine(
         model=model,
         tools=registry,
         system_prompt="You are a test assistant.",
@@ -180,7 +183,7 @@ async def test_agent_executes_tool_and_returns_tool_result_to_model():
             _response("done", prompt_tokens=20, completion_tokens=4),
         ]
     )
-    agent = ReActAgent(model=model, tools=registry, max_steps=4)
+    agent = AgentEngine(model=model, tools=registry, max_steps=4)
 
     events = await _collect(agent, [{"role": "user", "content": "echo ping"}])
 
@@ -236,7 +239,7 @@ async def test_agent_executes_multiple_tool_calls_in_order():
             _response("both done"),
         ]
     )
-    agent = ReActAgent(model=model, tools=registry, max_steps=3)
+    agent = AgentEngine(model=model, tools=registry, max_steps=3)
 
     events = await _collect(agent, [{"role": "user", "content": "two"}])
     tool_events = [
@@ -259,7 +262,7 @@ async def test_agent_executes_multiple_tool_calls_in_order():
 
 async def test_agent_emits_error_event_when_model_fails():
     model = CompleteOnlyModel([RuntimeError("boom"), RuntimeError("boom")])
-    agent = ReActAgent(model=model, tools=ToolRegistry(), max_steps=3)
+    agent = AgentEngine(model=model, tools=ToolRegistry(), max_steps=3)
 
     events = await _collect(agent, [{"role": "user", "content": "hi"}])
     assert [event.type for event in events] == ["model_started", "error"]
@@ -295,7 +298,7 @@ async def test_agent_stops_at_max_steps_after_executing_last_tools():
             _response("should not happen"),
         ]
     )
-    agent = ReActAgent(model=model, tools=registry, max_steps=2)
+    agent = AgentEngine(model=model, tools=registry, max_steps=2)
 
     events = await _collect(agent, [{"role": "user", "content": "loop"}])
     assert len(model.calls) == 2
@@ -327,7 +330,7 @@ async def test_allowed_tool_names_filters_schema_and_blocks_unexposed_call():
             _response("handled"),
         ]
     )
-    agent = ReActAgent(model=model, tools=registry, max_steps=3)
+    agent = AgentEngine(model=model, tools=registry, max_steps=3)
 
     events = await _collect(
         agent,
@@ -343,7 +346,7 @@ async def test_allowed_tool_names_filters_schema_and_blocks_unexposed_call():
 
     # 显式传空集合表示不暴露任何工具，而不是回退到全部工具。
     empty_model = ScriptedStreamModel([_response("no tools")])
-    empty_agent = ReActAgent(model=empty_model, tools=registry, max_steps=2)
+    empty_agent = AgentEngine(model=empty_model, tools=registry, max_steps=2)
     await _collect(
         empty_agent,
         [{"role": "user", "content": "none"}],
@@ -354,7 +357,7 @@ async def test_allowed_tool_names_filters_schema_and_blocks_unexposed_call():
 
 async def test_complete_only_model_works_without_stream_method():
     model = CompleteOnlyModel([_response("plain answer")])
-    agent = ReActAgent(model=model, tools=ToolRegistry(), max_steps=2)
+    agent = AgentEngine(model=model, tools=ToolRegistry(), max_steps=2)
 
     answer = await agent.run([{"role": "user", "content": "hi"}])
     assert answer == "plain answer"
@@ -370,7 +373,7 @@ async def test_usage_is_accumulated_across_model_steps():
             _response("ok", prompt_tokens=20, completion_tokens=7, estimated=True),
         ]
     )
-    agent = ReActAgent(model=model, tools=registry, max_steps=3)
+    agent = AgentEngine(model=model, tools=registry, max_steps=3)
 
     events = await _collect(agent, [{"role": "user", "content": "hi"}])
     usage_events = [event for event in events if event.type == "model_usage"]
@@ -385,12 +388,12 @@ async def test_usage_is_accumulated_across_model_steps():
 
 
 async def test_graph_topology_and_conditional_routes():
-    agent = ReActAgent(
+    agent = AgentEngine(
         model=CompleteOnlyModel([]),
         tools=ToolRegistry(),
         max_steps=3,
     )
-    graph = agent.graph.get_graph()
+    graph = agent.react_graph.get_graph()
     assert {
         "prepare",
         "call_model",
@@ -403,6 +406,22 @@ async def test_graph_topology_and_conditional_routes():
     assert route_after_model({"status": "failed", "error": "x"}) == ROUTE_END
     assert route_after_model({"pending_tool_calls": [{"id": "1"}]}) == ROUTE_EXECUTE_TOOLS
     assert route_after_model({"pending_tool_calls": []}) == ROUTE_COMPLETE
+    assert route_after_plan_model(
+        {"plan": ["one", "two"], "plan_index": 0, "planning_phase": "executing"}
+    ) == ROUTE_NEXT_PLAN_STEP
+    assert route_after_plan_model(
+        {"plan": ["one"], "plan_index": 0, "planning_phase": "executing"}
+    ) == ROUTE_SYNTHESIZE
+    assert route_after_plan_model(
+        {
+            "plan": ["one", "two"],
+            "plan_index": 0,
+            "step": 2,
+            "max_steps": 2,
+            "planning_phase": "executing",
+        }
+    ) == ROUTE_LIMIT_REACHED
+    assert route_after_plan_model({"planning_phase": "synthesizing"}) == ROUTE_COMPLETE
     assert route_after_tools({"step": 1, "max_steps": 3}) == ROUTE_CALL_MODEL
     assert route_after_tools({"step": 3, "max_steps": 3}) == ROUTE_LIMIT_REACHED
 
@@ -425,7 +444,7 @@ async def test_assistant_delta_is_streamed_before_model_finishes():
             await release_model.wait()
             yield ModelStreamEvent(response=_response("partial"))
 
-    agent = ReActAgent(model=BlockingModel(), tools=ToolRegistry(), max_steps=2)
+    agent = AgentEngine(model=BlockingModel(), tools=ToolRegistry(), max_steps=2)
     stream = agent.stream([{"role": "user", "content": "hi"}])
 
     first = await asyncio.wait_for(stream.__anext__(), timeout=1)

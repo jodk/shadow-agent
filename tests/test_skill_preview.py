@@ -1,10 +1,18 @@
 """纯文本技能预览：文件边界、受限 YAML 和调用权限。"""
 
+from io import BytesIO
+from zipfile import ZipFile
+
 import pytest
 import yaml
 
 from react_agent.admin.models import AdminError
-from react_agent.admin.skill_preview import MAX_FILE_BYTES, SkillDraft, parse_skill
+from react_agent.admin.skill_preview import (
+    MAX_FILE_BYTES,
+    SkillDraft,
+    parse_skill,
+    parse_skill_archive,
+)
 
 
 def _preview(header: str) -> SkillDraft:
@@ -120,3 +128,45 @@ def test_exact_utf8_file_limit_includes_bom_and_header() -> None:
     with pytest.raises(AdminError) as exc:
         parse_skill(filename, prefix + body + "\n")
     assert (exc.value.status, exc.value.code) == (413, "SKILL_TOO_LARGE")
+
+
+def _archive(*files: tuple[str, bytes]) -> bytes:
+    output = BytesIO()
+    with ZipFile(output, "w") as package:
+        for filename, content in files:
+            package.writestr(filename, content)
+    return output.getvalue()
+
+
+def test_zip_skill_package_reads_nested_utf8_markdown() -> None:
+    archive = _archive(
+        (
+            "brief/SKILL.md",
+            "---\nname: brief\nkeywords: [摘要]\n---\n正文".encode("utf-8"),
+        ),
+        ("brief/reference.txt", b"ignored by inline skill storage"),
+    )
+    assert parse_skill_archive("brief.zip", archive) == {
+        "name": "brief",
+        "description": "",
+        "body": "正文",
+        "keywords": ["摘要"],
+        "enabled": True,
+        "user_invocable": True,
+        "disable_model_invocation": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        (("../SKILL.md", "正文".encode("utf-8")),),
+        (("a.md", "正文".encode("utf-8")), ("b.md", "正文".encode("utf-8"))),
+    ],
+)
+def test_zip_skill_package_rejects_unsafe_or_ambiguous_contents(
+    files: tuple[tuple[str, bytes], ...],
+) -> None:
+    with pytest.raises(AdminError) as exc:
+        parse_skill_archive("brief.zip", _archive(*files))
+    assert exc.value.code == "INVALID_SKILL"

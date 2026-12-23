@@ -1,6 +1,6 @@
 import pytest
 
-from react_agent.agent import ReActAgent
+from react_agent.agent import AgentEngine
 from react_agent.model import (
     AssistantMessage,
     ModelResponse,
@@ -41,7 +41,7 @@ class StreamingModel:
 
 @pytest.mark.asyncio
 async def test_agent_forwards_streaming_deltas_before_final_answer():
-    agent = ReActAgent(model=StreamingModel())
+    agent = AgentEngine(model=StreamingModel())
 
     events = [event async for event in agent.stream([{"role": "user", "content": "hi"}])]
 
@@ -76,7 +76,7 @@ async def test_agent_executes_tool_and_returns_follow_up_answer():
             ),
         ]
     )
-    agent = ReActAgent(model=model, tools=ToolRegistry([multiply]), max_steps=4)
+    agent = AgentEngine(model=model, tools=ToolRegistry([multiply]), max_steps=4)
 
     events = [event async for event in agent.stream([{"role": "user", "content": "6 * 7?"}])]
 
@@ -107,7 +107,7 @@ async def test_agent_reports_tool_failure_to_model():
             ModelResponse(message=AssistantMessage(content="That tool is unavailable.")),
         ]
     )
-    agent = ReActAgent(model=model, tools=ToolRegistry(), max_steps=3)
+    agent = AgentEngine(model=model, tools=ToolRegistry(), max_steps=3)
 
     answer = await agent.run([{"role": "user", "content": "Use missing."}])
 
@@ -123,7 +123,7 @@ async def test_agent_stops_after_max_steps():
         )
     )
     model = ScriptedModel([response, response])
-    agent = ReActAgent(model=model, tools=ToolRegistry([multiply]), max_steps=2)
+    agent = AgentEngine(model=model, tools=ToolRegistry([multiply]), max_steps=2)
 
     events = [event async for event in agent.stream([{"role": "user", "content": "loop"}])]
 
@@ -136,7 +136,7 @@ async def test_agent_only_exposes_allowed_tools_and_adds_skill_instructions():
     model = ScriptedModel(
         [ModelResponse(message=AssistantMessage(content="done"))]
     )
-    agent = ReActAgent(
+    agent = AgentEngine(
         model=model,
         tools=ToolRegistry([multiply]),
         system_prompt="base",

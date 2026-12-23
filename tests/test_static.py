@@ -2,9 +2,10 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from react_agent.agent import ReActAgent
+from react_agent.agent import AgentEngine
 from react_agent.api import create_app
 from react_agent.model import AssistantMessage, ModelResponse
+from runtime_helpers import runtime_for_engine
 
 
 class Model:
@@ -13,7 +14,7 @@ class Model:
 
 
 def test_home_page_contains_chat_controls(tmp_path: Path) -> None:
-    app = create_app(agent=ReActAgent(Model()), config_path=tmp_path / "config.yaml")
+    app = create_app(runtime=runtime_for_engine(AgentEngine(Model())), config_path=tmp_path / "config.yaml")
     with TestClient(app) as client:
         response = client.get("/")
 
@@ -31,3 +32,18 @@ def test_home_page_contains_chat_controls(tmp_path: Path) -> None:
     assert "/static/vendor/marked.umd.js" in response.text
     assert "/static/vendor/purify.min.js" in response.text
     assert "/static/vendor/katex.min.js" in response.text
+
+
+def test_home_page_exposes_permission_mode_selector(tmp_path: Path) -> None:
+    app = create_app(runtime=runtime_for_engine(AgentEngine(Model())), config_path=tmp_path / "config.yaml")
+    with TestClient(app) as client:
+        html = client.get("/").text
+
+    assert 'id="permission-button"' in html
+    assert 'data-permission-mode="full_access"' in html
+    assert 'data-permission-mode="ask_for_approval"' in html
+    script = (Path(__file__).resolve().parents[1] / "src/react_agent/static/app.js").read_text(
+        encoding="utf-8"
+    )
+    assert "/permissions" in script
+    assert "permission_mode" in script

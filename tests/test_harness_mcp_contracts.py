@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from react_agent.config import MCPServerConfig
-from react_agent.agent import ReActAgent
+from react_agent.agent import AgentEngine
 from react_agent.model import AssistantMessage, ModelResponse, ToolCall
 from react_agent.request_context import current_request_context, request_scope
 from react_agent.tools.base import Tool, ToolRegistry
@@ -19,12 +19,11 @@ from react_agent.long_tasks.nominator import (
 from react_agent.tools.mcp import MCPToolProvider
 
 
-def test_mcp_provider_exposes_namespace_and_optional_legacy_alias():
+def test_mcp_provider_exposes_stable_namespace_name():
     provider = MCPToolProvider(
         MCPServerConfig(
             name="jobs",
             namespace_tools=True,
-            expose_legacy_names=True,
         )
     )
     item = SimpleNamespace(
@@ -35,30 +34,7 @@ def test_mcp_provider_exposes_namespace_and_optional_legacy_alias():
 
     tools = provider._adapt_all([item])
 
-    assert [tool.name for tool in tools] == [
-        "mcp__jobs__get_status",
-        "get_status",
-    ]
-    assert tools[1].legacy_alias is True
-
-
-def test_mcp_provider_can_hide_legacy_aliases():
-    provider = MCPToolProvider(
-        MCPServerConfig(
-            name="jobs",
-            namespace_tools=True,
-            expose_legacy_names=False,
-        )
-    )
-    item = SimpleNamespace(
-        name="get_status",
-        description="查询状态",
-        inputSchema={"type": "object", "properties": {}},
-    )
-
-    assert [tool.name for tool in provider._adapt_all([item])] == [
-        "mcp__jobs__get_status"
-    ]
+    assert [tool.name for tool in tools] == ["mcp__jobs__get_status"]
 
 
 LOADER = "mcp__jobs__load_tools"
@@ -71,7 +47,6 @@ def _lazy_registry() -> ToolRegistry:
         MCPServerConfig(
             name="jobs",
             namespace_tools=True,
-            expose_legacy_names=False,
             lazy_tools=True,
         )
     )
@@ -162,7 +137,7 @@ async def test_lazy_grants_only_affect_later_steps_of_the_loading_graph():
                 calls.append(ToolCall("status", STATUS, {}))
             return ModelResponse(AssistantMessage("ok", calls))
 
-    agent = ReActAgent(Model(), registry)
+    agent = AgentEngine(Model(), registry)
 
     async def run(user):
         with request_scope({"user_id": user}):

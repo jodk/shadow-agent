@@ -41,11 +41,6 @@ def _load(raw: bytes) -> _Row:
     data = yaml.safe_load(raw.decode("utf-8"))
     if not isinstance(data, dict):
         raise invalid("配置必须是 YAML 对象")
-    if "models" not in data:
-        legacy = {**data["model"], "id": "default", "name": "默认模型"}
-        data["models"] = {"active": "default", "presets": [legacy]}
-    # 不保留第二份可能含旧明文密钥的 model。
-    data.pop("model", None)
     return data
 
 
@@ -110,7 +105,9 @@ def public_config(raw: bytes) -> dict:
                  **({"keyReference": p.api_key} if ENV_REFERENCE.fullmatch(p.api_key) else {})}
                 for p in models.presets
             ]},
-            "agent": {"system_prompt": agent.system_prompt},
+            "agent": {
+                "system_prompt": agent.system_prompt,
+            },
             "harness": {"prompt_sections": _sections(harness), "plugin_modules": harness.plugin_modules,
                         "enabled_plugins": harness.enabled_plugins, "disabled_modules": harness.disabled_modules},
             "skills": {"directories": skills.directories, "inline": [s.model_dump(include={
@@ -305,7 +302,9 @@ def prepare_config(path: Path, raw: bytes, changes: dict) -> bytes:
         data["models"] = {**old_models, "active": view.models.active, "presets": [
             _preset(p, presets.get(p.id, {}), p.id == view.models.active) for p in view.models.presets
         ]}
-        data["agent"] = {**data.get("agent", {}), **view.agent.model_dump()}
+        agent_changes = view.agent.model_dump(mode="json")
+        old_agent = dict(data.get("agent", {}))
+        data["agent"] = {**old_agent, **agent_changes}
         harness = data.get("harness", {})
         sections = {s.get("name") or f"config-{i}": s for i, s in enumerate(harness.get("prompt_sections", []))}
         data["harness"] = {**harness, **view.harness.model_dump(), "prompt_sections": [

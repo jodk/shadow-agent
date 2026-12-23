@@ -15,7 +15,7 @@ from ..long_tasks.payload import public_payload as public_data
 from ..request_context import request_scope
 
 if TYPE_CHECKING:
-    from ..factory import BuiltAgent
+    from ..factory import RuntimeAssembly
     from ..memory import SQLiteMemory
 
 logger = logging.getLogger(__name__)
@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 async def close_resources(
     *, task_manager: Any, providers: Iterable[Any], task_store: Any, memory: Any,
+    checkpoint_store: Any = None,
 ) -> None:
     """正常停机和装配回滚共用同一释放顺序；单项失败不能阻止后续释放。"""
     # 先停止可能使用连接、存储和会话的调度器；MCP 按建立连接的逆序退出。
@@ -47,6 +48,11 @@ async def close_resources(
             await memory.close()
         except Exception as exc:
             logger.error("memory_close_failed type=%s", type(exc).__name__)
+    if checkpoint_store is not None:
+        try:
+            await checkpoint_store.close()
+        except Exception as exc:
+            logger.error("agent_checkpoint_close_failed type=%s", type(exc).__name__)
 
 
 @dataclass
@@ -66,6 +72,7 @@ class RuntimeContext:
     metadata: Dict[str, Any] = field(default_factory=dict)
     selected_skills: list[str] = field(default_factory=list)
     exposed_tools: list[str] = field(default_factory=list)
+    permission_mode: Optional[str] = None
     task_id: Optional[str] = None
 
     @classmethod
@@ -79,6 +86,7 @@ class RuntimeContext:
                 "request_id", "user_id", "session_id", "conversation_id",
                 "response_id", "variables", "metadata", "selected_skills",
                 "exposed_tools", "task_id",
+                "permission_mode",
             }
         }
         known["variables"] = dict(known.get("variables") or {})
@@ -102,6 +110,7 @@ class RuntimeContext:
             "selected_skills": list(self.selected_skills),
             "exposed_tools": list(self.exposed_tools),
             "task_id": self.task_id,
+            "permission_mode": self.permission_mode,
         }
 
     @contextmanager
@@ -244,11 +253,11 @@ class CapabilityRegistry:
 
 
 class AgentRuntime:
-    """一个 BuiltAgent 的生命周期容器和统一调用门面。"""
+    """一个 RuntimeAssembly 的生命周期容器和唯一调用门面。"""
 
     def __init__(
         self,
-        built: "BuiltAgent",
+        built: "RuntimeAssembly",
         *,
         definition: AgentDefinition,
         config: AppConfig,
@@ -258,7 +267,7 @@ class AgentRuntime:
         self.definition = definition
         self.config = config
         self.registry = registry or CapabilityRegistry(
-            tools=built.agent.tools,
+            tools=built.engine.tools,
             skills=built.skills,
             providers=built.providers,
             prompt_composer=built.prompt_composer,
@@ -272,11 +281,6 @@ class AgentRuntime:
         self._active = 0
         self._idle = asyncio.Event()
         self._idle.set()
-
-    @property
-    def agent(self) -> Any:
-        """返回兼容旧代码的 ReActAgent 门面。"""
-        return self.built.agent
 
     @property
     def busy(self) -> bool:
@@ -316,6 +320,7 @@ class AgentRuntime:
                 providers=self.registry.list_mcp(),
                 task_store=self.built.task_store,
                 memory=self.memory,
+                checkpoint_store=getattr(self.built, "checkpoint_store", None),
             )
             self._stopped = True
             logger.info("agent_runtime_stopped name=%s", self.definition.name)
@@ -323,6 +328,10 @@ class AgentRuntime:
     async def refresh(self) -> Dict[str, Any]:
         """刷新能力快照；需要重连 MCP 时应通过 AgentManager 重建实例。"""
         return self.registry.refresh()
+
+    def set_permission_manager(self, manager: Any) -> None:
+        """绑定当前应用的审批协调器，权限模式仍由 RuntimeContext 决定。"""
+        self.registry.tools.set_permission_manager(manager)
 
     async def stream(
         self,
@@ -332,7 +341,7 @@ class AgentRuntime:
         additional_instructions: str = "",
         allowed_tool_names: Optional[set[str]] = None,
     ) -> AsyncIterator[Any]:
-        """在统一上下文下转发旧 Agent 的事件流。"""
+        """在统一上下文下执行一轮消息并输出事件。"""
         current = context if isinstance(context, RuntimeContext) else RuntimeContext.from_mapping(context)
         await self.start()
         # 检查和计数之间不让出事件循环，避免 stop 误判空闲并提前释放资源。
@@ -342,10 +351,19 @@ class AgentRuntime:
         self._idle.clear()
         try:
             with current.bind():
-                events = self.agent.stream(
+                events = self.built.engine.stream(
                     messages,
                     additional_instructions=additional_instructions,
                     allowed_tool_names=allowed_tool_names,
+                    checkpoint_thread_id=current.metadata.get("checkpoint_thread_id"),
+                    checkpoint_resume=bool(
+                        current.metadata.get("checkpoint_resume", False)
+                    ),
+                    checkpoint_owner={
+                        "user_id": current.user_id,
+                        "session_id": current.session_id,
+                        "conversation_id": current.conversation_id,
+                    },
                 )
                 async with aclosing(events):
                     async for event in events:
@@ -391,7 +409,7 @@ class AgentRuntime:
             "stopped": self._stopped,
             "long_tasks": self.built.task_manager is not None,
             "providers": len(self.registry.providers),
-            "tools": len(self.built.agent.tools.list()),
+            "tools": len(self.registry.tools.list()),
         }
 
     def snapshot(self) -> Dict[str, Any]:

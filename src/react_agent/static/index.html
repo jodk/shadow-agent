@@ -71,6 +71,21 @@
             <h1 id="conversation-title">新会话</h1>
           </div>
           <div class="header-actions">
+            <div class="permission-control">
+              <button id="permission-button" class="permission-button" type="button" aria-expanded="false">
+                权限：Full access
+              </button>
+              <div id="permission-menu" class="permission-menu" hidden>
+                <button type="button" data-permission-mode="full_access">
+                  <strong>Full access</strong>
+                  <span>工具调用直接执行</span>
+                </button>
+                <button type="button" data-permission-mode="ask_for_approval">
+                  <strong>Ask for approval</strong>
+                  <span>每次工具调用先请求批准</span>
+                </button>
+              </div>
+            </div>
             <div class="usage-strip" aria-label="Token 使用量">
               <div class="usage-cell">
                 <span>本轮输入</span>
